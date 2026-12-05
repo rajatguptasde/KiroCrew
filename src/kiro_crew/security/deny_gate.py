@@ -661,7 +661,7 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
+            # ``sudo -h``).  The kill one reads here-documents and ``git grep`` options as written.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
@@ -1309,9 +1309,16 @@ def is_denied(
     # Past the substitution budget a resolver left a use as written, so the floors read
     # less than the shell runs: refused, whatever rows are on. Never waived (self-guard).
     if substitution_budget_spent():
+        # A ``git grep`` pager read cut short spends it too, and its refusal says so.
+        pager = _submodule("self_kill_git_grep")
+        key, note = (
+            (pager._PAGER_UNREAD_REFUSAL, pager._PAGER_UNREAD_NOTE)
+            if pager.pager_read_cut_short()
+            else (_SUBSTITUTION_REFUSAL, _SUBSTITUTION_NOTE)
+        )
         # The raw input, not ``lower``: see the audit note below.
-        _emit_deny_event(tool_name, _SUBSTITUTION_REFUSAL, tool_name)
-        return _reason(_SUBSTITUTION_REFUSAL, _SUBSTITUTION_NOTE)
+        _emit_deny_event(tool_name, key, tool_name)
+        return _reason(key, note)
     # All windows cleared the deny passes — the input is allowed.  If it was a
     # feature-branch push, emit the deferred allow audit now (final outcome).
     #

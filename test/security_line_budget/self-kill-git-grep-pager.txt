@@ -1,0 +1,47 @@
++1116
+The self-kill floor's `git grep` pager read, in its own module `self_kill_git_grep`
+below `argv_floor_self` (#34098 forms 2 to 5): the last `-O` and
+its `--no-` form with option parsing stopping where git's parse-options stops (`--`,
+`--end-of-options`, a lone `-`, the first non-option word, but not grep's dash-less `(`
+/ `)`), the last `core.pager` and the last `pager.grep` command from `-c` (the last
+`pager.grep` value, a number read as git reads a boolean, decides whether grep pages),
+and `GIT_PAGER` / `PAGER` before `git` (`git.exe` too) while paging is on (no `-P`),
+plus the floor's own pass over literal last-wins array and scalar assignments and
+`unset` (an element write or unset at a plain-number index changes only that
+element; a list written to one element leaves the array as it was, as bash refuses
+it; a write at any other subscript with no `=` in it leaves the array unread, an unset
+at one leaves it as it was), expanding a command's words once each and only as far as the read needs them: up to the
+program, for `git` up to its subcommand, to the end only for a `git grep` (each assignment
+before the command name into one word once the program is `git`); its walk of a text that is not all lower case, made only when the
+lower-cased walk holds a typed `grep` or a `git grep` command or the text holds a `\U`
+or two lines that differ only in case once blanks at their ends are dropped (split at
+any line break), plus each spelling the text holds of a payload the lower-cased
+walk finds, walked with case kept, and the kill check's reads of the pagers run in views of their own, one
+dict per call kept in the call's views (entered inside it, it is that dict), and on a
+substitution budget of its own that only limits what those reads resolve (`_own_views`).
+A pager that is itself a `git grep` has its pagers asked about too, each (pager, handed)
+pair once, the reads of pagers' texts sharing 20 KiB of text per outermost read
+(`_IN_PAGER_CHECK`); such a `git`, in the pager's text or a payload it runs, starts from
+the `GIT_PAGER` (`cat` when its parent does not page), `PAGER` and `-c` pager settings its
+parent hands it, and a `--config-env` of a pager key replaces that key's earlier
+value with the variable's value when that git's environment on the line holds it, and
+otherwise, as on main, with a blank command that starts nothing. grep's own pager is read where git starts one: git
+starts none for `-q` without `-O`, a max count git reads as 0, `--cached` with `-O`, or
+an option after the first non-option word, and under `-p` or a true or command
+`pager.grep` git pages first. Measured: the net line change of this
+diff under `src/kiro_crew/security/*.py`. It adds no cap of its own: its bounds are the
+gate's existing 20 KiB substitution budget and the command's length. A `$name` / `${name}` /
+`${name[N]}` (a plain number) / `${name[@]}` / `${name[*]}` reference the line does not
+set reads as unset, any other expansion but a substitution (read apart) as typed; each simple command's array
+expansions cost at most the larger of the text's length and 20 KiB (each word its length
+plus one, an empty word too), and what all the text's commands read beyond their own words, with
+each `a+=(` finding its next index (one per element), at most four times that; the search
+for a command's program walks each word once, as it is expanded, with `_program_index`'s
+own steps, so no word after the program is expanded and it spends none of that room; past
+those bounds, an expansion is read as typed, and past any of the read's bounds before a
+`git grep`'s pager is read (a word of a `git grep`'s own options, or a word at or before
+the program or `git` subcommand of another command in a text that can name a `grep`) the
+command is refused through the gate's existing substitution budget, unless the gate's own
+reads spent that budget first, under
+a key and note of its own that name the unread pager and how to write the command so it
+passes, a self-guard key no session override waives.
