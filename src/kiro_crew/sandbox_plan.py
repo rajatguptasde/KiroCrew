@@ -216,11 +216,11 @@ class PlanHost:
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
     #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
-    #: folders a hook link reaches outside the hooks folder and the policy files the
-    #: governance variables name, sealed read-only. Names in the person's own folders,
-    #: so unlike the other seals they never refuse a writable exception, window or
-    #: carve-out that holds the folder: the seal is applied after those and lands on
-    #: top of them.
+    #: folders a hook link reaches outside the hooks folder, the configured
+    #: ``agent.kiro_hooks_dir`` folder and the policy files the governance variables
+    #: name, sealed read-only. Names in the person's own folders, so unlike the other
+    #: seals they never refuse a writable exception, window or carve-out that holds
+    #: the folder: the seal is applied after those and lands on top of them.
     project_mcp_targets: tuple[str, ...] = ()
     #: The existing folders above :attr:`project_mcp_targets` and above the gateway
     #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
