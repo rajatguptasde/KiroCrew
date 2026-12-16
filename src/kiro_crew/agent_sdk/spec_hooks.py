@@ -1044,8 +1044,12 @@ def _user_dir_origin(agents_dir: Path) -> str:
     agent-writable and keeps its hooks deny-list vetted. Any symlink counts, even
     one that resolves inside the tree today: a link it passes through may be
     agent-writable and retargeted after the spec was read. Whether an entry IS a
-    symlink cannot change, because the directory itself is read-only.
+    symlink cannot change, because the directory itself is read-only. A spec file
+    is named as the spec loader names one, case-insensitively
+    (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
+    filesystem serves as ``foo.json`` counts too.
     """
+    from kiro_crew.agent_spec_format import spec_suffix
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
@@ -1053,7 +1057,7 @@ def _user_dir_origin(agents_dir: Path) -> str:
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
         for entry in agents_dir.iterdir():
-            if entry.suffix not in (".json", ".md"):
+            if spec_suffix(entry) is None:
                 continue
             if entry.is_symlink():
                 return "project"
@@ -1169,8 +1173,10 @@ def crew_fired_spec_hooks(
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
+    from kiro_crew.hook_event_governance import spec_revision
     from kiro_crew.mate_restriction_carry import session_hook_names
 
+    revision = spec_revision()  # before the read: a save during it unpins the hooks
     spec, origin = _agent_spec_with_origin(
         agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
     )
@@ -1188,9 +1194,8 @@ def crew_fired_spec_hooks(
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
     bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
-    tagged = [
-        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
-    ]
+    stamp: dict[str, Any] = {"spec_origin": origin, "spec_revision": revision}
+    tagged = [dataclasses.replace(h, **stamp, bundled_audit=h.id in bundled) for h in hooks]
     return tagged, lost, unconfirmable
 
 
