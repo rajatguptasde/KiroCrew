@@ -7,19 +7,25 @@ check turns its test red.
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 import re
+import subprocess
+import sys
 import time
 from unittest.mock import MagicMock
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientSession, UnixConnector, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.backend_runtime import ports
 from kiro_crew.dashboard.handlers import external_terminal as ext
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.dashboard.slowloris import build_hardened_runner
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 OWNER = "owner-user"
@@ -199,6 +205,80 @@ async def test_a_grant_is_honoured_once(monkeypatch, tmp_path):
         again = await _redeem(client, grant)
         assert again.status == 404
         assert (await again.json())["code"] == "external_terminal_no_grant"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pidfd", [True, False])
+async def test_a_grant_is_redeemed_over_the_gateways_socket(monkeypatch, short_sock_dir, pidfd):
+    """The Linux desktop shell redeems there; the secret is still required."""
+    if not pidfd:
+        monkeypatch.setattr(platform_compat, "unix_socket_peer_pidfd", lambda _sock: -1)
+    path = f"{short_sock_dir}/s"
+    runner = build_hardened_runner(_app(monkeypatch))
+    await runner.setup()
+    try:
+        await web.UnixSite(runner, path).start()
+        async with ClientSession("http://localhost", connector=UnixConnector(path)) as client:
+            grant = ext._mint_grant("kitty", str(short_sock_dir))
+            url = "/api/terminal/external-grant"
+            async with client.post(url, json={"grant": grant}) as refused:
+                assert refused.status == 403
+            headers = {"X-Test-Internal": "1"}
+            async with client.post(url, json={"grant": grant}, headers=headers) as taken:
+                assert taken.status == 200
+    finally:
+        await runner.cleanup()
+
+
+#: Redeems over the socket, naming a session, and prints the status.
+_REDEEM = """
+import http.client, socket, sys
+c = http.client.HTTPConnection("localhost")
+c.sock = socket.socket(socket.AF_UNIX)
+c.sock.connect(sys.argv[1])
+headers = {"X-Test-Internal": "1", "X-Session-Key": "chat:1", "Content-Type": "application/json"}
+c.request("POST", "/api/terminal/external-grant", '{"grant": "%s"}' % sys.argv[2], headers)
+print(c.getresponse().status)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX")
+@pytest.mark.asyncio
+async def test_an_app_backend_redeems_nothing_over_the_socket(monkeypatch, short_sock_dir):
+    """Real processes: the backend is refused and spends no grant; a host process redeems it."""
+    path = f"{short_sock_dir}/s"
+    runner = build_hardened_runner(_app(monkeypatch))
+    await runner.setup()
+    try:
+        await web.UnixSite(runner, path).start()
+        grant = ext._mint_grant("kitty", str(short_sock_dir))
+
+        def redeem(app):
+            def start():
+                argv = [sys.executable, "-I", "-S", "-c", _REDEEM, path, grant]
+                return subprocess.Popen(argv, stdout=subprocess.PIPE, start_new_session=True)
+
+            child = ports._attributed_spawn(app, start) if app else start()
+            return int(child.communicate(timeout=FALLBACK_TIMEOUT_SECS)[0])
+
+        assert await asyncio.to_thread(redeem, "someapp") == 403
+        assert await asyncio.to_thread(redeem, None) == 200
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement, status", [(None, 403), ("app", 403), (False, 200)])
+async def test_the_socket_admits_only_an_identified_process_of_no_app(
+    monkeypatch, tmp_path, placement, status
+):
+    """None is a process of another user, too."""
+    monkeypatch.setattr(ext, "request_is_unix_socket", lambda _request: True)
+    monkeypatch.setattr(ext, "_caller_placement", lambda _request: placement)
+    async with TestClient(TestServer(_app(monkeypatch))) as client:
+        grant = ext._mint_grant("kitty", str(tmp_path))
+        assert (await _redeem(client, grant)).status == status
 
 
 @pytest.mark.asyncio
