@@ -745,7 +745,9 @@ def run_script_sandboxed(
             # input is a TAIL window reaching ``_REDACT_STRADDLE_MARGIN`` back
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
-            tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
+            tail = redact(
+                _safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL), escaped_quotes=True
+            )
             failure = {
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
@@ -790,7 +792,7 @@ def run_script_sandboxed(
                 "status": "error",
                 "error": (
                     "Bad output: "
-                    f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
+                    f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN], escaped_quotes=True)[:_MAX_BAD_OUTPUT_HEAD]}"
                 ),
                 **output,
             }
@@ -1364,7 +1366,7 @@ def run_command_sandboxed(
             output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
         if proc.returncode != 0:
             # Redacted before the cut below, for the reason given for stderr.
-            stdout_text = _trim_blank_edges(redact(output))
+            stdout_text = _trim_blank_edges(redact(output, escaped_quotes=True))
             if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
                 head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
                 if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
@@ -1378,7 +1380,11 @@ def run_command_sandboxed(
             # truncating: slicing first could cut off a credential's
             # detectable prefix (e.g. the scheme of a token-bearing URL),
             # letting the raw secret tail through redaction.
-            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
+            stderr_text = (
+                _command_stderr_tail(redact(stderr_out.rstrip(), escaped_quotes=True))
+                if stderr_out
+                else ""
+            )
             # An empty stream is left out, so a stderr-only failure does not
             # read as a run of empty lines.
             sections = [f"Warning: Exit code {proc.returncode}", stdout_text]

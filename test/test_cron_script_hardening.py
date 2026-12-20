@@ -158,9 +158,9 @@ class TestRunScriptSandboxedErrorPaths:
         real_redact = cron_script.redact
         real_tail = cron_script._output_tail
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             (kept if in_output[0] else seen).append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         def _tail_spy(text: str) -> str:
             in_output[0] = True
@@ -212,9 +212,9 @@ class TestRunScriptSandboxedErrorPaths:
         seen: list[int] = []
         real_redact = cron_script.redact
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             seen.append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         monkeypatch.setattr(cron_script, "redact", _spy)
         fake_key = github_classic(seed=63)  # 40 chars, redacted by the plan

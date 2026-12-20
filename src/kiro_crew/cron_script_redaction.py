@@ -223,7 +223,7 @@ def _output_tail(text: str) -> str:
     text = text.rstrip()
     if not text:
         return ""
-    kept = redact(_safe_tail_redaction_window(text, _MAX_SCRIPT_OUTPUT_TAIL))
+    kept = redact(_safe_tail_redaction_window(text, _MAX_SCRIPT_OUTPUT_TAIL), escaped_quotes=True)
     if len(kept) > _MAX_SCRIPT_OUTPUT_TAIL:
         tail = kept[-(_MAX_SCRIPT_OUTPUT_TAIL - 4) :]
         line_end = tail.find("\n")

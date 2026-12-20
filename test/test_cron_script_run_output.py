@@ -10,6 +10,7 @@ for a successful run and a failed one alike.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,10 +20,11 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
+from redaction_structured_cases import COMMAND_PAST_A_QUOTE
 
-from kiro_crew.cron import CronService
+from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_script import _script_output, run_script_sandboxed
+from kiro_crew.cron_script import ScriptContext, _script_output, run_script_sandboxed
 from kiro_crew.cron_script_redaction import _MAX_SCRIPT_OUTPUT_TAIL, _output_tail
 
 
@@ -64,6 +66,35 @@ def test_a_failed_run_keeps_the_end_of_a_long_output_and_its_stderr(tmp_path):
     assert out.startswith("...\ntrace line ")
     assert "trace line 00000" not in out
     assert len(out) <= _MAX_SCRIPT_OUTPUT_TAIL + len("\n\nstderr:\nto stderr")
+
+
+@pytest.mark.parametrize("text,_shown,logged", COMMAND_PAST_A_QUOTE)
+def test_a_value_past_its_escaped_quote_is_masked_whole_in_what_a_script_cron_reports(
+    text: str, _shown: str | None, logged: str
+) -> None:
+    # The kept output (the run's trace), the failure reason read from stderr and a notify()
+    # text read a value on past a quote its quoting escapes, so what follows that quote is
+    # masked with the value.
+    assert _output_tail(text) == logged
+    ctx = ScriptContext(job=CronJob(id="sj1", name="x", message="", schedule=None))
+    ctx._post = MagicMock(return_value={})
+    ctx.notify(text)
+    assert ctx._post.call_args.args[1]["text"] == logged
+    proc = MagicMock(returncode=1)
+    proc.communicate.return_value = (text, text)
+    with (
+        patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
+        patch("subprocess.Popen", return_value=proc),
+    ):
+        result = run_script_sandboxed("/f.py:run", "j1", "")
+    assert "evil.test" not in result["error"] and "evil.test" not in result["output"]
+
+
+def test_a_shlex_quoted_password_is_masked_whole_in_a_notification() -> None:
+    ctx = ScriptContext(job=CronJob(id="sj1", name="x", message="", schedule=None))
+    ctx._post = MagicMock(return_value={})
+    ctx.notify("export DB_PASSWORD=" + shlex.quote("ab'cdefghXYZ123"))
+    assert ctx._post.call_args.args[1]["text"] == "export DB_PASSWORD='[REDACTED: credential]'"
 
 
 def test_nothing_printed_is_no_output():
