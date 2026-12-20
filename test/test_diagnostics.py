@@ -222,7 +222,7 @@ def test_issue_body_has_no_absolute_zip_path(tmp_path, monkeypatch):
     assert str(r.zip_path) not in body, "absolute zip path leaked into the issue body"
     assert str(home) not in body, "home prefix leaked into the issue body"
     assert r.filename in body, "the login-free filename should still identify the bundle"
-    assert "secret(s) auto-redacted" in body
+    assert "value(s) auto-redacted" in body
 
 
 def test_bundle_includes_every_kept_boot_log(tmp_path, monkeypatch):
@@ -499,7 +499,7 @@ def test_path_collapses_counted_apart_from_secrets(tmp_path, monkeypatch):
     """Ruling 5: path collapses are tallied separately from secret redactions.
 
     A home-prefix collapse hides an OS login, not a secret, so it must not inflate
-    ``total_redactions`` / the "N secret(s) auto-redacted" line. The collapse count
+    ``total_redactions`` / the "N value(s) auto-redacted" line. The collapse count
     lives in ``result.path_collapses`` and the issue body reports it apart.
     """
     home = tmp_path / "home"
@@ -527,7 +527,7 @@ def test_path_collapses_counted_apart_from_secrets(tmp_path, monkeypatch):
     assert manifest["total_redactions"] == r.total_redactions
     assert "path_collapses" not in manifest
     # The issue body reports secrets and collapses as distinct numbers.
-    assert f"{r.total_redactions} secret(s) auto-redacted" in body
+    assert f"{r.total_redactions} value(s) auto-redacted" in body
     assert f"{r.path_collapses} path(s) collapsed" in body
 
 
@@ -750,9 +750,10 @@ def test_midline_authorization_header_is_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        "ERROR request failed; request used Authorization: Basic "
+        "13:00:00 ERROR request failed; request used Authorization: Basic "
         "TWlkTGluZUxFQUsxMjNhYmM=\n"
-        "note: the x-api-key: MIDLINEkey456xyz was rejected\nplain\n"
+        "13:00:01 WARNING note: the x-api-key: MIDLINEkey456xyz was rejected\n"
+        "13:00:02 INFO plain\n"
     )
     r = diagnostics.collect_bundle(
         note="repro: sent Authorization: Bearer NOTEleak789tok",
@@ -811,15 +812,15 @@ def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, mo
     so a cut landing *inside* `Authorization: Basic <b64>` would keep the secret
     and drop the token that redacts it. The tail therefore starts on a line
     boundary. Built with a tiny max_bytes so the boundary is exercised without
-    writing 4 MiB.
+    writing 4 MiB. Its lines start records, as a cut member starts at one.
     """
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 200)
 
     secret = "TAILboundaryLEAK123456789abcdefXYZ"
-    # Pad so the 200-byte window starts partway through the Authorization line.
-    log = "x" * 300 + "\n" + f"Authorization: Basic {secret}\n" + "tail marker line\n"
+    # Pad so the 200-byte window starts partway through the padding line.
+    log = "x" * 300 + f"\n02:09:54 Authorization: Basic {secret}\n02:09:55 tail marker line\n"
     (home / "gateway.log").write_text(log)
 
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
@@ -861,10 +862,10 @@ def test_quoted_serialized_headers_are_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        '{"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
-        "{'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
-        '"set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
-        "keep this line\n"
+        '13:00:00 INFO {"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
+        "13:00:01 INFO {'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
+        '13:00:02 INFO "set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
+        "13:00:03 INFO keep this line\n"
     )
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
     with zipfile.ZipFile(r.zip_path) as z:
@@ -1975,7 +1976,7 @@ def test_note_secret_is_counted_in_redaction_tally(tmp_path, monkeypatch, prefix
     assert r.redaction_summary["versions.txt"] == 1, r.redaction_summary
     assert r.total_redactions == manifest["total_redactions"] == 1, r.redaction_summary
     context = parse_qs(urlsplit(r.github_issue_url).query)["context"][0]
-    assert "1 secret(s) auto-redacted" in context, context
+    assert "1 value(s) auto-redacted" in context, context
 
 
 def test_old_bundles_are_pruned(tmp_path):

@@ -1215,7 +1215,7 @@ Kiro Crew Doctor 👻
 Collecting diagnostics bundle (secrets are redacted)...
 
   ✅ bundle: <TMP>/diag.zip
-     2 file(s) · 3 secret(s) redacted
+     2 file(s) · 3 value(s) redacted
      skipped (not found): gateway.log
   ⚠️  Check the zip for chat text and personal details before you share it.
 
@@ -1291,7 +1291,7 @@ def test_bundle_mode_warns_about_a_login_the_scrub_left(host, capsys, monkeypatc
     out, _ = host.run(capsys, bundle=True)
 
     assert (
-        "     0 file(s) · 0 secret(s) redacted\n"
+        "     0 file(s) · 0 value(s) redacted\n"
         "  ⚠️  1 login occurrence(s) left in 1 file(s) (gateway.log):"
         " search the zip for your login before posting it.\n"
         "  ⚠️  Check the zip for chat text and personal details before you share it.\n"

@@ -767,10 +767,7 @@ def _doctor(
             print(f"     Check that {data_home_display()} is writable and has free space.")
             sys.exit(1)
         print(f"  ✅ bundle: {result.zip_path}")
-        print(
-            f"     {len(result.included)} file(s) · "
-            f"{result.total_redactions} secret(s) redacted"
-        )
+        print(f"     {len(result.included)} file(s) · {result.total_redactions} value(s) redacted")
         if result.skipped:
             print(f"     skipped (not found): {', '.join(result.skipped)}")
         refused_chat_log = diagnostics.refused_chat_log_override()
