@@ -341,6 +341,7 @@ class StreamRedactor:
         "_ctx",
         "_kept",
         "_kept_room",
+        "_line",
         "_engine_tail",
         "_engine_pad",
         "_engine_seen",
@@ -364,6 +365,8 @@ class StreamRedactor:
         # the dropped line is left in it (``compat.stream_left``).
         self._kept = ""
         self._kept_room = 0
+        # The head of the line the emitted text ends in (``compat.stream_left``).
+        self._line = ""
         self._engine_tail = ""
         self._engine_pad = 0
         self._engine_seen = ""  # what a line drop has read so far (``compat.line_drop_tail``)
@@ -381,6 +384,7 @@ class StreamRedactor:
             boundary=boundary,
             armour_from=self._armour_from,
             kept=self._kept,
+            line=self._line,
         )
         if read is not None:
             self._armour_blocks = read.armour_blocks
@@ -404,8 +408,8 @@ class StreamRedactor:
         ``tail``), for the look-behind."""
         seam = _submodule(_SEAM)
         keep = seam.stream_context_max()
-        self._ctx, self._kept, self._kept_room = seam.stream_left(
-            self._ctx, self._kept, self._kept_room, raw, tail
+        self._ctx, self._kept, self._kept_room, self._line = seam.stream_left(
+            self._ctx, self._kept, self._kept_room, raw, tail, self._line
         )
         # A block whose BEGIN left the buffer is decided: whole text resumes its
         # private-key scan after the block's END line, so the stream does too.
@@ -855,6 +859,7 @@ class StreamRedactor:
         self._ctx = ""
         self._kept = ""
         self._kept_room = 0
+        self._line = ""
         self._engine_tail = ""
         self._engine_pad = 0
         self._armour_from = 0

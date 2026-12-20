@@ -1,0 +1,2 @@
++5
+text_redaction.py keeps one more field on its stream: the head of the line its text has let go ends in (charsets.json_line), which it passes to the structured stream read, so a line drop reads a JSON record line whose start has left the look-behind as one record.

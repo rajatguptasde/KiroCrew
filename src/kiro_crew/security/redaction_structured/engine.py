@@ -31,9 +31,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .armour import detect_armour
-from .charsets import ascii_lower, cached
+from .charsets import ascii_lower, cached, open_json_escape, starts_json_break
 from .encoded import detect_encoded
-from .headers import detect_headers
+from .headers import _HOLD_MAX, RAW_OFFSETS, detect_headers
 from .identifier_values import detect_identifier_values
 from .identifiers import (
     ObjectNamePlan,
@@ -50,9 +50,12 @@ from .model import (
     PLAN_TAGS,
     SECRET,
     TAG,
+    TAIL_JSON_LINE,
+    TAIL_LINE,
     Hit,
     Span,
 )
+from .readings import json_reading
 from .table import TABLE, StructureRow, Table
 from .tokens import detect_formats, detect_jose, detect_pairs
 
@@ -83,7 +86,136 @@ def scan(
 
     ``depth`` counts the decodes the encoded detector went through to reach ``text``.
     ``armour_from`` is where the private-key scan starts (:func:`.armour.detect_armour`).
+
+    A text holding a backslash is also read as its JSON strings decode
+    (:func:`.readings.json_reading`), each hit there moved back onto the text. A stream
+    window (not *final*) that ends in what may still become an escape is read that way
+    only up to its backslash, so a value read up to there is held, not ended there.
     """
+    result = _scan(text, final, origin, table, depth, armour_from)
+    if "\\" not in text:
+        return result
+    cut = len(text) if final else open_json_escape(text)
+    view, to_text, struck = json_reading(text[:cut])
+    if view == text:
+        return result
+
+    def at(offset: int) -> int:
+        # The first view offset at or after a text offset.
+        return bisect.bisect_left(range(len(view)), offset, key=to_text)
+
+    def start(offset: int) -> int:
+        offset = to_text(offset)
+        return struck.get(offset, offset)
+
+    def end(offset: int, begin: int) -> int:
+        # A value read in the view stops at a quote that ends a JSON string.
+        # One that runs to the end of a view cut before an open escape runs to the end,
+        # but after a lone backslash, which may still end it (``\\"``), only once it is
+        # held past twice the hold bound.
+        stop = to_text(offset - 1) + 1 if offset else 0
+        if offset == len(view) and (text[-1] != "\\" or len(text) - begin > 2 * _HOLD_MAX):
+            stop = len(text)
+        quote = text.find('"', begin, stop)
+        while quote != -1 and not starts_json_break(text, quote):
+            quote = text.find('"', quote + 1, stop)
+        return stop if quote == -1 else quote
+
+    outer = RAW_OFFSETS.get()
+
+    def to_raw(offset: int) -> int:
+        # A view offset in the raw text: this text's, or the one it is a view of.
+        offset = start(offset) if offset < len(view) else cut
+        return outer[1](offset) if outer is not None and outer[0] == text else offset
+
+    token = RAW_OFFSETS.set((view, to_raw))
+    try:
+        more = _scan(view, final, at(origin), table, depth, at(armour_from) if armour_from else 0)
+    finally:
+        RAW_OFFSETS.reset(token)
+    slashes = []
+    slash = text.find("\\")
+    while slash != -1:
+        slashes.append(slash)
+        slash = text.find("\\", slash + 1)
+    breaks = []
+    brk = view.find("\n")
+    while brk != -1:
+        breaks.append(brk)
+        brk = view.find("\n", brk + 1)
+
+    def on_a_quote_only(h: Hit, end: int) -> bool:
+        # A hit on a line the reading starts at a quote (a JSON string's), with no escape
+        # from that quote to the hit's end: there the reading differs from the text only
+        # by that quote, which a stream that has seen no escape yet reads as written.
+        i = bisect.bisect_left(breaks, h.start)
+        line = breaks[i - 1] if i else -1
+        if line == -1 or text[start(line)] != '"':
+            return False
+        i = bisect.bisect_left(slashes, start(line))
+        return i == len(slashes) or slashes[i] >= end
+
+    # A value this reading holds marks its line drop as a JSON line's
+    # (``stream.span_tail`` drops it as one only if the text as written holds no value there).
+    moved = [
+        replace(
+            h,
+            start=begin,
+            end=stop,
+            anchor=start(h.anchor) if h.anchor >= 0 else -1,
+            tail=TAIL_JSON_LINE if h.tail == TAIL_LINE else h.tail,
+        )
+        for h in more.hits
+        for begin in (start(h.start),)
+        for stop in (end(h.end, begin),)
+        if begin < stop and not (h.tier == SECRET and on_a_quote_only(h, stop))
+    ]
+    # An Identifier the reading reads (a URL whose ``\\/`` it decodes) drops a Secret of
+    # that reading, never one the text as written reads.
+    raw = sorted((h.start, h.end) for h in result.hits if h.tier == SECRET)
+    starts = [s for s, _ in raw]
+
+    def over_raw(h: Hit) -> bool:
+        i = bisect.bisect_left(starts, h.start)
+        while i < len(raw) and raw[i][0] < h.end:
+            if raw[i][1] <= h.end:
+                return True
+            i += 1
+        return False
+
+    hits = list(result.hits) + [
+        h for h in moved if not (h.tier == IDENTIFIER and h.structural and over_raw(h))
+    ]
+
+    def first(a: int | None, b: int | None) -> int | None:
+        b = None if b is None else max(start(b), origin)
+        return b if a is None else a if b is None else min(a, b)
+
+    blocks = tuple(
+        sorted(
+            {
+                *result.armour_blocks,
+                *((start(b), to_text(e - 1) + 1) for b, e in more.armour_blocks),
+            }
+        )
+    )
+    return ScanResult(
+        hits,
+        first(result.open_from, more.open_from),
+        first(result.replace_open_from, more.replace_open_from),
+        blocks,
+    )
+
+
+def _scan(
+    text: str,
+    final: bool,
+    origin: int,
+    table: Table,
+    depth: int,
+    armour_from: int,
+) -> ScanResult:
+    """:func:`scan` of *text* as written."""
     hits: list[Hit] = []
     opens: list[int] = []
     # One lowered copy, shared by every case-insensitive reader.

@@ -44,6 +44,13 @@ _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
         "stamp_with_env_shadows",
         "notices",
     ): "the session's own stamp already reported an unreadable mcp.json; a target repeats it",
+    (
+        "src/kiro_crew/security/redaction_structured/compat.py",
+        "_joined_stream_read",
+        "stream_read",
+        "kept",
+    ): "the first read is the text as written after context, which reads kept only to route "
+    "a read here; this function reads kept as its own look-behind after it",
 }
 
 #: Real drops whose fix is open: key -> the issue. Not stale-checked (see module doc).

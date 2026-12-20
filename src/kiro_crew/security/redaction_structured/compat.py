@@ -74,7 +74,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Pattern
 
 import kiro_crew.security.redaction as redaction
@@ -238,6 +238,7 @@ class _Read:
 
 
 def _read(text: str, final: bool = True) -> _Read:
+    from kiro_crew.security.redaction_structured.charsets import window_hits
     from kiro_crew.security.redaction_structured.engine import resolve, scan
 
     look = _LOOK_BEHIND.get()
@@ -247,7 +248,7 @@ def _read(text: str, final: bool = True) -> _Read:
     base = len(context)
     window = context + text + ahead
     result = scan(window, final=final, origin=base, armour_from=max(0, base + armour_from))
-    hits = [h for h in result.hits if h.start >= base]
+    hits = window_hits(result.hits, window, base)
     return _Read(
         window,
         hits,
@@ -558,6 +559,7 @@ def stream_read(
     as_written: bool = False,
     kept: str = "",
     after_kept: bool = False,
+    line: str | None = None,
 ) -> StreamRead | None:
     """The detectors' hold on ``buf`` read after ``context``.
 
@@ -580,7 +582,8 @@ def stream_read(
     each reading whose code ``context`` ends in. ``as_written`` reads only the text as
     written, after ``context``; ``after_kept`` says that ``context`` is that look-behind, so
     a unit that began in it does not hold the blanks and line breaks the buffer starts with
-    (:func:`.stream.open_after_runs`).
+    (:func:`.stream.open_after_runs`). ``line`` is the head of the line the stream's text
+    let go ends in (:func:`stream_left`), for a line drop's reading of a JSON record line.
 
     With ``boundary`` (a display boundary: a tool call, a prompt, the turn's end)
     the fixed :data:`~.stream.TAIL` hold is skipped; every unit still undecided and
@@ -596,10 +599,10 @@ def stream_read(
             DEFAULT_IGNORABLE_RUN_RE.search(context) or DEFAULT_IGNORABLE_RUN_RE.search(buf)
         )
         if ignorable or (kept and kept != context) or holds_control(buf) or holds_control(context):
-            return _joined_stream_read(context, buf, boundary, armour_from, kept)
+            return _joined_stream_read(context, buf, boundary, armour_from, kept, line)
     try:
         _load()
-        from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
+        from kiro_crew.security.redaction_structured.model import IDENTIFIER, LINE_TAILS, SECRET
         from kiro_crew.security.redaction_structured.stream import (
             TAIL,
             open_after_runs,
@@ -643,7 +646,7 @@ def stream_read(
             )
     tail_hit = next((h for h in resolved if h.tier == SECRET and h.tail and h.end == n), None)
     if tail_hit is not None and (open_from is None or open_from >= tail_hit.start):
-        tail, seen = span_tail(read.hits, tail_hit, read.window)
+        tail, seen = span_tail(read.hits, tail_hit, read.window, read.base, line)
         tail = encoded.overflow_tail(tail, read.window, tail_hit.start, tail_hit.end)
         return StreamRead(
             tail_hit.start - base,
@@ -651,7 +654,7 @@ def stream_read(
             tag=_tag(tail_hit.rule_id),
             armour_blocks=blocks,
             secrets=secrets,
-            held=tail == TAIL_LINE,
+            held=tail in LINE_TAILS,
             seen=seen,
         )
     cut = n if boundary else _tail_cut(buf, base, n - TAIL)
@@ -685,7 +688,12 @@ def stream_read(
 
 
 def _joined_stream_read(
-    context: str, buf: str, boundary: bool, armour_from: int, kept: str = ""
+    context: str,
+    buf: str,
+    boundary: bool,
+    armour_from: int,
+    kept: str = "",
+    line: str | None = None,
 ) -> StreamRead | None:
     """:func:`stream_read` of ``buf`` as written, joined with each other read of it
     (:func:`_join`): without its ignorable runs after ``context`` without its own, and
@@ -693,7 +701,9 @@ def _joined_stream_read(
     :func:`stream_left`) when that is another look-behind, and in each reading of control
     codes that changes it.
     """
-    read = stream_read(context, buf, boundary=boundary, armour_from=armour_from, as_written=True)
+    read = stream_read(
+        context, buf, boundary=boundary, armour_from=armour_from, as_written=True, line=line
+    )
     # Default-ignorable characters are outside ASCII, so an ASCII text is its own view.
     ascii = context.isascii() and buf.isascii()
     view_context, view_buf, view_armour_from = (
@@ -727,6 +737,7 @@ def _joined_stream_read(
                 armour_from=view_armour_from,
                 as_written=True,
                 after_kept=behind is not view_context,
+                line=line,
             )
         finally:
             RAW_OFFSETS.reset(token)
@@ -752,6 +763,7 @@ def _joined_stream_read(
             boundary=boundary,
             armour_from=view_armour_from,
             as_written=True,
+            line=line,
         )
         if view is None:
             return None
@@ -763,7 +775,22 @@ def _joined_stream_read(
             if read.tail or len(buf) - seen_to > stream_context_max():
                 continue
         read = _join(context, buf, armour_from, kept, read, view, reading.to_text, reader)
-    return read
+    return _json_line_as_written(read, buf)
+
+
+def _json_line_as_written(read: StreamRead | None, buf: str) -> StreamRead | None:
+    """*read* with a JSON line drop made a line drop when a control code comes before
+    that JSON line's end in *buf*: a reading that reads past the code reads the string on
+    through a quote inside it, which the text as written ends the JSON line at."""
+    from kiro_crew.security.redaction_structured.model import TAIL_JSON_LINE, TAIL_LINE
+    from kiro_crew.security.redaction_structured.stream import discard
+
+    if read is None or read.tail != TAIL_JSON_LINE:
+        return read
+    rest = buf[read.cut :]
+    if not holds_control(rest[: discard(read.tail, 0, rest)[0]]):
+        return read
+    return replace(read, tail=TAIL_LINE)
 
 
 def _reads_to_end(reader: Pattern[str], context: str) -> bool:
@@ -957,25 +984,32 @@ def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
 def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
     """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a line drop
     takes the rest of the text once the line it drops names a private-key block
-    (:func:`.stream.line_tail`, which *seen* belongs to); any other tail stays."""
-    from kiro_crew.security.redaction_structured.model import TAIL_LINE
+    (:func:`.stream.line_tail`, which *seen* belongs to), and a JSON line drop takes the
+    rest of its line as written from a control code before that JSON line's end on
+    (:func:`_json_line_as_written`); any other tail stays."""
+    from kiro_crew.security.redaction_structured.model import LINE_TAILS, TAIL_JSON_LINE, TAIL_LINE
     from kiro_crew.security.redaction_structured.stream import discard, line_tail
 
-    if tail != TAIL_LINE:
+    if tail not in LINE_TAILS:
         return tail, seen
-    return line_tail(seen, buf[: discard(tail, 0, buf)[0]])
+    end = discard(tail, 0, buf)[0]
+    if tail == TAIL_JSON_LINE and holds_control(buf[:end]):
+        tail = TAIL_LINE
+        end = discard(tail, 0, buf)[0]
+    return line_tail(tail, seen, buf[:end])
 
 
 def stream_left(
-    context: str, kept: str, room: int, raw: str, tail: str = ""
-) -> tuple[str, str, int]:
-    """``(context, kept, room)`` once ``raw`` has left a stream's buffer, sent or dropped
-    as ``tail``: the look-behind as written, the look-behind as the whole text is read,
-    which a line drop starts, and how much more that one takes before it is empty again
-    (:func:`.stream.left`). The structured stream keeps the same three."""
+    context: str, kept: str, room: int, raw: str, tail: str = "", line: str = ""
+) -> tuple[str, str, int, str]:
+    """``(context, kept, room, line)`` once ``raw`` has left a stream's buffer, sent or
+    dropped as ``tail``: the look-behind as written, the look-behind as the whole text is
+    read, which a line drop starts, how much more that one takes before it is empty again,
+    and the head of the line ``raw`` ends in, *line* the one before it
+    (:func:`.stream.left`). The structured stream keeps the same four."""
     from kiro_crew.security.redaction_structured.stream import left
 
-    return left(context, kept, room, raw, tail)
+    return left(context, kept, room, raw, tail, line)
 
 
 def stream_context_max() -> int:

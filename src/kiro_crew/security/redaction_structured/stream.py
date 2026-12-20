@@ -23,9 +23,14 @@ Chunked output and spans therefore equal the whole-text result at every split, w
 exception that only masks more. A header, cookie or command-line value still running
 past 4 KiB (``headers._HOLD_MAX``) is replaced from its start and the stream discards
 the rest of its line, even text the whole text keeps: a stream past the bound does
-not keep the line's start, which the readers of that text read it from. When the
-discarded line names a private-key block (a BEGIN line), whose body can run past the
-line's end, the stream discards the rest of the text (:func:`line_tail`).
+not keep the line's start, which the readers of that text read it from. A value
+inside a JSON string on a line that is a JSON record (``TAIL_JSON_LINE``) discards its
+line only up to the first escaped line break or the quote that ends the string, which
+stays, so the record still decodes; the stream carries that line's state as its text
+leaves (:func:`.charsets.json_line`), so a record line longer than ``CONTEXT`` is still
+read as one. When the discarded line names a private-key block
+(a BEGIN line), whose body can run past the line's end, the stream discards the rest
+of the text (:func:`line_tail`).
 
 A dropped line can also end in text a value on a later line is read with: an
 ``Authorization`` scheme, an AWS key ID, a ``.netrc`` entry. The whole text reads that
@@ -42,16 +47,38 @@ are sent as they come, so every hold stays bounded by its unit.
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import replace
 
 import kiro_crew.security.redaction as redaction
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import B64STD, run_end
+from .charsets import (
+    B64STD,
+    BACKSLASHES_MAX,
+    in_json_string,
+    json_break,
+    json_line,
+    open_json_escape,
+    run_end,
+    window_hits,
+)
 from .encoded import RUN_CHARS
 from .engine import render, resolve, scan
 from .headers import _BLANKS, cookie_look_behind
-from .model import SECRET, TAG, TAIL_ALL, TAIL_B64RUN, TAIL_ENCRUN, TAIL_LINE, Hit, Span
+from .model import (
+    LINE_TAILS,
+    SECRET,
+    TAG,
+    TAIL_ALL,
+    TAIL_B64RUN,
+    TAIL_ENCRUN,
+    TAIL_JSON_LINE,
+    TAIL_LINE,
+    Hit,
+    Span,
+)
+from .readings import json_reading
 from .table import TABLE
 
 # Look-behind kept from committed text: covers the pairing window (300 + 40 + 21),
@@ -78,19 +105,44 @@ _LONG_RUNS = (" " * (RUN_KEEP + 1), "\n" * (RUN_KEEP + 1))
 _SEPARATORS = _BLANKS + "\r\n"
 
 
-def discard(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
+def discard(tail: str, pad: int, chunk: str, behind: str = "") -> tuple[int, int, bool]:
     """``(dropped, pad, done)`` for a replaced unit's continuation in ``chunk``.
 
     ``tail`` is :data:`~.model.TAIL_ALL` (the unit runs to the end of the text: drop
     everything), :data:`~.model.TAIL_LINE` (drop up to the line's CR or LF, which
-    stays) or a run tail (drop the rest of the run and at most two ``=`` after it).
-    ``pad`` counts the ``=`` already dropped.
+    stays), :data:`~.model.TAIL_JSON_LINE` (that, or up to an escaped line break or the
+    quote that ends a JSON string, which stays; an end of ``chunk`` that may still become
+    an escaped line break is not dropped) or a run tail
+    (drop the rest of the run and at most two ``=`` after it).
+    ``pad`` counts the ``=`` already dropped. With a backslash in ``chunk``, a run is
+    dropped as its JSON strings decode after *behind* (the text let go before it), as
+    the whole text reads the run on through ``\\u002B`` or ``\\/``
+    (:func:`.readings.json_reading`); the drop never ends inside an escape, and an end
+    of ``chunk`` that may still become one is not dropped.
     """
     if tail == TAIL_ALL:
         return len(chunk), pad, False
-    if tail == TAIL_LINE:
+    if tail in LINE_TAILS:
         i = next((k for k, ch in enumerate(chunk) if ch in "\r\n"), len(chunk))
+        if tail == TAIL_JSON_LINE:
+            j = json_break(chunk, i)
+            if j < i:
+                return j, pad, True
+            if i == len(chunk):
+                return open_json_escape(chunk, breaks=True), pad, False
         return i, pad, i < len(chunk)
+    if "\\" not in chunk:
+        return _drop_run(tail, pad, chunk)
+    behind = behind[-2 * BACKSLASHES_MAX :]
+    view, to_text, struck = json_reading(behind + chunk)
+    first = bisect.bisect_left(range(len(view)), len(behind), key=to_text)
+    i, pad, done = _drop_run(tail, pad, view[first:])
+    end = to_text(first + i - 1) + 1 - len(behind) if i else 0
+    return end, pad, done and end != open_json_escape(chunk)
+
+
+def _drop_run(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
+    """:func:`discard` of a run tail in *chunk* as written."""
     i = 0
     if pad == 0:
         i = len(chunk) - len(chunk.lstrip(_RUN_TAILS[tail]))
@@ -100,12 +152,19 @@ def discard(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
     return i, pad, not (i == len(chunk) and pad < 2)
 
 
-def span_tail(hits: list[Hit], tail_hit: Hit, text: str) -> tuple[str, str]:
+def span_tail(
+    hits: list[Hit], tail_hit: Hit, text: str, base: int = 0, line: str | None = None
+) -> tuple[str, str]:
     """``(tail, seen)``: how far the drop of *tail_hit* runs, the Secret span a stream
     is about to replace in *text*: the furthest any unit that ends the span runs. A
     unit that runs to the end of the text (an unterminated private-key block)
     outranks a held value's line, and that line outranks a run, which cannot pass a
-    line's end. *seen* is :func:`line_tail`'s, for a line drop."""
+    line's end. A value only the decoded JSON reading holds (its hits carry
+    :data:`~.model.TAIL_JSON_LINE`), inside a JSON string with an escape before it on a
+    JSON record line, drops a JSON line; a value the text as written holds, or one on
+    any other line, drops its line as written. *line* is the head of the line the text
+    let go before *base* ended in (:func:`left`), for a line that started before *text*.
+    *seen* is :func:`line_tail`'s, for a line drop."""
     tails = {
         h.tail
         for h in hits
@@ -113,14 +172,23 @@ def span_tail(hits: list[Hit], tail_hit: Hit, text: str) -> tuple[str, str]:
     }
     if TAIL_ALL in tails:
         return TAIL_ALL, ""
-    if TAIL_LINE in tails:
-        return line_tail("", text[tail_hit.start :])
+    if tails.intersection(LINE_TAILS):
+        # A value the text as written holds drops its line as written; only one the
+        # decoded reading alone holds, in a JSON string on a JSON record line, drops
+        # its JSON line.
+        raw = any(
+            h.tail == TAIL_LINE and h.start < tail_hit.end and h.end > tail_hit.start
+            for h in hits
+            if h.tier == SECRET
+        )
+        in_string = not raw and in_json_string(text, tail_hit.start, line, base)
+        return line_tail(TAIL_JSON_LINE if in_string else TAIL_LINE, "", text[tail_hit.start :])
     return tail_hit.tail, ""
 
 
-def line_tail(seen: str, dropped: str) -> tuple[str, str]:
-    """``(tail, seen)`` for a line drop that drops *dropped* next:
-    :data:`~.model.TAIL_LINE`, or :data:`~.model.TAIL_ALL` once the dropped text names
+def line_tail(tail: str, seen: str, dropped: str) -> tuple[str, str]:
+    """``(tail, seen)`` for a line drop (*tail*, one of :data:`~.model.LINE_TAILS`) that
+    drops *dropped* next: *tail*, or :data:`~.model.TAIL_ALL` once the dropped text names
     a private-key block. That block's body can run past the line's end, and its BEGIN
     line, which the whole text masks it by, is dropped: the rest of the text goes too.
 
@@ -131,7 +199,8 @@ def line_tail(seen: str, dropped: str) -> tuple[str, str]:
     still found while the marker, with the control codes inside it, fits in that length."""
     seen += dropped.translate(_IGNORABLE)
     reads = (seen, *(reader.sub("", seen) for reader in redaction._CONTROL_READERS))
-    tail = TAIL_ALL if any(begin in read for read in reads for begin in _BEGINS) else TAIL_LINE
+    if any(begin in read for read in reads for begin in _BEGINS):
+        tail = TAIL_ALL
     return tail, seen[-CONTEXT:]
 
 
@@ -155,12 +224,15 @@ def _cut_runs(text: str) -> str:
     return "".join(out)
 
 
-def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple[str, str, int]:
-    """``(context, kept, room)`` once *text* has left a stream: sent, or dropped as *tail*.
+def left(
+    context: str, kept: str, room: int, text: str, tail: str = "", line: str = ""
+) -> tuple[str, str, int, str]:
+    """``(context, kept, room, line)`` once *text* has left a stream: sent, or dropped as
+    *tail*.
 
     *context* is the look-behind as written, its last ``CONTEXT`` characters. *kept* is
     the look-behind as the whole text is read, kept from a line drop
-    (:data:`~.model.TAIL_LINE`) on. The readers that pair a value with text on an
+    (:data:`~.model.LINE_TAILS`) on. The readers that pair a value with text on an
     earlier line skip a run however long it is: ``headers._header`` the blanks and line
     breaks after a scheme, the credential plan's second read every default-ignorable
     character. So the raw suffix loses the scheme, key ID or ``.netrc`` entry a dropped
@@ -169,8 +241,11 @@ def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple
     removed and each run of blanks or of line breaks cut to :data:`RUN_KEEP`. *room* is
     how many more characters *kept* takes: once ``CONTEXT`` have been added since the
     last line drop nothing of a dropped line is left in it, and it is empty again.
+    *line* is the head of the line the text let go ends in (:func:`.charsets.json_line`),
+    which :func:`span_tail` reads a JSON record line from once its start has left
+    *context*.
     """
-    if tail == TAIL_LINE:
+    if tail in LINE_TAILS:
         kept, room = (kept or context) + text, CONTEXT
         kept = _cut_runs(kept.translate(_IGNORABLE))[-CONTEXT:]
     elif kept:
@@ -179,7 +254,7 @@ def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple
         kept = read[-CONTEXT:] if room > 0 else ""
     # The raw look-behind keeps a running Cookie line's name in front of its tail
     # (:func:`.headers.cookie_look_behind`).
-    return cookie_look_behind(context + text, CONTEXT), kept, room
+    return cookie_look_behind(context + text, CONTEXT), kept, room, json_line(text, line)
 
 
 def open_after_runs(window: str, base: int, open_from: int | None) -> int | None:
@@ -214,8 +289,7 @@ def read_again(
             end=h.end + shift,
             anchor=h.anchor if h.anchor < 0 else max(0, h.anchor + shift),
         )
-        for h in result.hits
-        if h.start >= origin
+        for h in window_hits(result.hits, window, origin)
     ]
     opened = open_after_runs(window, origin, result.open_from)
     return hits, None if opened is None else opened + shift
@@ -233,6 +307,8 @@ class StreamRedactor:
         # The look-behind as the whole text is read, and its room (:func:`left`).
         self._kept = ""
         self._room = 0
+        # The head of the line the text let go ends in (:func:`left`).
+        self._line = ""
         self._pending = ""
         self._pos = 0  # input offset of the start of ``_pending``
         self._spans: list[Span] = []
@@ -244,6 +320,9 @@ class StreamRedactor:
         self._armour_from = 0
         # The end of the line a line drop has dropped so far (:func:`line_tail`).
         self._seen = ""
+        # The end of a chunk a JSON line drop has not dropped yet: it may still become
+        # an escaped line break, so it is read again in front of the next chunk.
+        self._rest = ""
 
     @property
     def spans(self) -> list[Span]:
@@ -267,8 +346,8 @@ class StreamRedactor:
             return ""
         self._closed = True
         if self._mode:
-            self._close_open_span(self._pos)
-            self._mode = ""
+            self._close_open_span(self._pos + len(self._rest))
+            self._mode, self._rest = "", ""
             return ""
         return self._commit(final=True)
 
@@ -276,11 +355,14 @@ class StreamRedactor:
 
     def _discard(self, chunk: str) -> str:
         """Drop input belonging to a unit already replaced; return what follows it."""
-        i, self._pad, done = discard(self._mode, self._pad, chunk)
-        if self._mode == TAIL_LINE:
-            self._mode, self._seen = line_tail(self._seen, chunk[:i])
+        chunk, self._rest = self._rest + chunk, ""
+        i, self._pad, done = discard(self._mode, self._pad, chunk, self._ctx)
+        if self._mode in LINE_TAILS:
+            self._mode, self._seen = line_tail(self._mode, self._seen, chunk[:i])
             if self._mode == TAIL_ALL:
                 i, done = len(chunk), False
+        if not done:
+            self._rest = chunk[i:]
         self._pos += i
         if self._mode != TAIL_ALL:
             self._left(chunk[:i], self._mode)
@@ -292,7 +374,9 @@ class StreamRedactor:
         return chunk[i:]
 
     def _left(self, text: str, tail: str = "") -> None:
-        self._ctx, self._kept, self._room = left(self._ctx, self._kept, self._room, text, tail)
+        self._ctx, self._kept, self._room, self._line = left(
+            self._ctx, self._kept, self._room, text, tail, self._line
+        )
 
     def _close_open_span(self, end: int) -> None:
         if self._open_span is not None:
@@ -318,7 +402,7 @@ class StreamRedactor:
         result = scan(
             window, final=final, origin=base, armour_from=max(0, self._armour_from - offset)
         )
-        hits, open_from = [h for h in result.hits if h.start >= base], result.open_from
+        hits, open_from = window_hits(result.hits, window, base), result.open_from
         resolved = resolve(hits)
         if self._kept and self._kept != self._ctx:
             again, opened = read_again(
@@ -336,7 +420,7 @@ class StreamRedactor:
             )
             if tail_hit is not None and (open_from is None or open_from >= tail_hit.start):
                 self._note_blocks(result.armour_blocks, tail_hit.start, offset)
-                tail, self._seen = span_tail(hits, tail_hit, window)
+                tail, self._seen = span_tail(hits, tail_hit, window, base, self._line)
                 return self._start_discard(window, base, offset, resolved, tail_hit, tail)
             cut = n - TAIL
             if open_from is not None:
@@ -370,10 +454,16 @@ class StreamRedactor:
         self._open_span = (tail_hit.start + offset, tail_hit.rule_id, tail_hit.tier)
         self._mode = tail
         self._pad = 0
+        end = len(window)
         if self._mode != TAIL_ALL:
-            # The window ends inside the run: no padding has been read yet.
+            # The window ends inside the run: no padding has been read yet. An end that may
+            # still become a JSON string escape is kept for the drop, which reads it whole
+            # with the next chunk (``discard``), as the live stream's drop does. A JSON line
+            # drop keeps it as ``discard`` does (``breaks``), its backslash run counted whole.
+            end = max(tail_hit.start, open_json_escape(window, breaks=tail == TAIL_JSON_LINE))
+            self._rest = window[end:]
             self._left(window[base : tail_hit.start])
-            self._left(window[tail_hit.start :], tail)
-        self._pos += len(window) - base
+            self._left(window[tail_hit.start : end], tail)
+        self._pos += end - base
         self._pending = ""
         return out

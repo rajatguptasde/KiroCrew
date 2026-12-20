@@ -42,6 +42,12 @@ TAIL_ENCRUN = "encrun"
 # ``line`` covers the rest of the line a held header, cookie or command-line value is
 # on, up to its CR or LF (``headers._held``).
 TAIL_LINE = "line"
+# ``jsonline`` is ``line`` that also ends at an escaped line break or at the quote that ends
+# a JSON string, for a value inside one on a JSON record line (``stream.span_tail``,
+# ``charsets.in_json_string``).
+TAIL_JSON_LINE = "jsonline"
+#: The tails of a line drop, the raw one first.
+LINE_TAILS = (TAIL_LINE, TAIL_JSON_LINE)
 
 
 @dataclass(frozen=True, slots=True)
