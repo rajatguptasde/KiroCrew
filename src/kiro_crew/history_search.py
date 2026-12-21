@@ -14,6 +14,7 @@ here; the family block at the end of this file says what new work goes where.
 
 from __future__ import annotations
 
+import contextlib
 import heapq
 import importlib as _importlib
 import itertools
@@ -32,7 +33,7 @@ from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - fa
 from kiro_crew.config.sections_defaults import DEFAULT_SEARCH_SCAN_WINDOW
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
-from kiro_crew.history_cache import _GroupRecencyMemo
+from kiro_crew.history_cache import _GroupRecencyMemo, quiet_ceiling_warnings
 from kiro_crew.history_derivation import is_incognito_transcript
 from kiro_crew.history_index import (
     INDEX_FILENAME,
@@ -165,6 +166,14 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
     saturated_frequency,
 )
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.search_coverage import (  # noqa: F401 - re-exported for callers
+    SearchRows,
+    search_coverage,
+    search_coverage_note,
+    search_window_hint,
+    semantic_coverage_note,
+    semantic_incomplete,
+)
 from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
 from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
@@ -243,49 +252,6 @@ def configured_search_scan_window() -> int:
     return DEFAULT_SEARCH_SCAN_WINDOW
 
 
-class SearchRows(list[dict]):
-    """A session search's rows, and how much of the store the search read.
-
-    *eligible* counts every session the query could have reached, and *searched*
-    is the scan window's size capped at *eligible*: an upper bound on the eligible
-    sessions scored, since private sessions also take window slots.
-    ``searched < eligible`` means the window cut the search short, so a session
-    it left out may also match. Both are ``0`` when the count is not
-    known (a search restricted by *keys* alone judges only the window's sessions;
-    one that is also ``title:``-scoped counts the caller's own title matches).
-    Neither count includes incognito or temporary sessions, nor depends on how
-    many of them the window holds.
-
-    *semantic*, when the meaning leg answered, is ``{"complete": bool}``: whether every
-    visible session in the scan window has every chunk embedded (RFC
-    ``rfc-session-semantic-search`` 8.3 and 12). ``None`` otherwise. It carries no
-    count: beside *searched*, the scan window's size, a count of visible window
-    sessions would give away how many private sessions the window holds.
-    """
-
-    def __init__(
-        self,
-        rows: Iterable[dict] = (),
-        *,
-        searched: int = 0,
-        eligible: int = 0,
-        semantic: dict[str, bool] | None = None,
-    ):
-        super().__init__(rows)
-        self.searched = searched
-        self.eligible = eligible
-        self.semantic = semantic
-
-    def copy_rows(self) -> "SearchRows":
-        """A copy with its own row dicts, keeping the counts."""
-        return SearchRows(
-            (dict(row) for row in self),
-            searched=self.searched,
-            eligible=self.eligible,
-            semantic=dict(self.semantic) if self.semantic is not None else None,
-        )
-
-
 def search_candidate_cap(query: str = "") -> int:
     """Upper bound on ranked candidates a caller that filters rows pulls for *query*.
 
@@ -330,38 +296,6 @@ def _searchable(metas: list[dict]) -> list[dict]:
 def _visible_count(metas: Iterable[dict]) -> int:
     """How many of *metas* are not incognito or temporary sessions."""
     return sum(1 for meta in metas if not is_incognito_transcript(meta.get("memory_mode")))
-
-
-def search_coverage(rows: object) -> tuple[int, int] | None:
-    """``(searched, eligible)`` when the scan window cut *rows*' search short, else ``None``."""
-    if isinstance(rows, SearchRows) and 0 <= rows.searched < rows.eligible:
-        return rows.searched, rows.eligible
-    return None
-
-
-def search_coverage_note(rows: object) -> str:
-    """One plain-English line saying the window cut *rows*' search short, or ``""``."""
-    coverage = search_coverage(rows)
-    if coverage is None:
-        return ""
-    searched, eligible = coverage
-    return (
-        f"Searched the {searched:,} most recent of {eligible:,} sessions; "
-        "older sessions were not searched."
-    )
-
-
-def semantic_incomplete(rows: object) -> bool:
-    """Whether the meaning index behind *rows* answered while still being built."""
-    semantic = rows.semantic if isinstance(rows, SearchRows) else None
-    return semantic is not None and semantic.get("complete") is False
-
-
-def semantic_coverage_note(rows: object) -> str:
-    """One line saying the meaning index is still being built, or ``""`` once it is complete."""
-    if not semantic_incomplete(rows):
-        return ""
-    return "Meaning search is still indexing some sessions."
 
 
 def _copy_rows(rows: list[dict]) -> list[dict]:
@@ -697,10 +631,11 @@ class SessionCatalogProjection:
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
+        window: int = 0,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
-        Ranking, gating and *keys* are documented on :meth:`_search_sessions`.
+        Ranking, gating, *keys* and *window* are documented on :meth:`_search_sessions`.
         ``snippets=False`` skips the per-row excerpt read for a caller that
         builds its own excerpts for the rows it keeps; a row the meaning leg found
         still carries its chunk, which the caller has no offsets to rebuild.
@@ -731,8 +666,9 @@ class SessionCatalogProjection:
                 by_meaning=by_meaning,
                 meaning_accept=meaning_accept,
                 folders=folders,
+                window=window,
             )
-        slot = (str(self._log._dir), query, limit, snippets, by_meaning)
+        slot = (str(self._log._dir), query, limit, snippets, by_meaning, window)
         epoch = self._log._dir_write_epoch()
         with _flights_lock:
             running = _flights.get(slot)
@@ -744,9 +680,27 @@ class SessionCatalogProjection:
             running.done.wait()
             if running.result is not None:
                 return _copy_rows(running.result)
-            return self._search_sessions(query, limit, snippets=snippets, by_meaning=by_meaning)
+            return self._search_sessions(
+                query,
+                limit,
+                keys=keys,
+                snippets=snippets,
+                by_meaning=by_meaning,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window=window,
+            )
         try:
-            rows = self._search_sessions(query, limit, snippets=snippets, by_meaning=by_meaning)
+            rows = self._search_sessions(
+                query,
+                limit,
+                keys=keys,
+                snippets=snippets,
+                by_meaning=by_meaning,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window=window,
+            )
             # A private copy, so a caller editing the rows it was handed cannot
             # change what a waiting caller receives.
             flight.result = _copy_rows(rows)
@@ -781,6 +735,7 @@ class SessionCatalogProjection:
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
+        window: int = 0,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
@@ -891,9 +846,38 @@ class SessionCatalogProjection:
         sessions alone, so an old session in the folder is still scored however
         many newer sessions other folders hold. A session with no folder never
         matches a scoped search.
+
+        *window* N scores the N-th scan window past the newest one, W being the
+        scan window, after the *folders* and ``title:`` narrowing above. Window 0
+        is the newest W sessions, private ones included. The older windows
+        continue right after window 0's cut over the visible (neither incognito
+        nor temporary) sessions alone: window N scores the visible sessions
+        ``(N - 1) * W`` to ``N * W`` of that rest, and the last window, the one
+        whose *searched* reaches *eligible*, scores the whole remainder, so every
+        visible session past window 0's cut is scored by exactly one older window.
+        Private sessions older than window 0 are never searched. When the store
+        holds no more than W visible sessions there is no older window, so a
+        visible session that private ones push past window 0 is not searched, as
+        before older windows existed. *start*, *searched* and *eligible* stay
+        window-index counts over visible sessions, so none depends on how many
+        private sessions window 0 holds; the last window reads up to 2W
+        transcripts (W plus window 0's private sessions), every other one at most
+        W, and its range label covers fewer sessions than it scores by that many.
+        A *keys* search has no older window: judging ownership past window 0
+        is the very read the window exists to bound. An older window reads
+        without the content index (which covers the newest window), so it is
+        slower than the newest window. It ranks by keyword only (the meaning
+        index covers the newest window too) and prunes no shared memo, since
+        those prunes keep what the newest window holds. A ``title:`` query with
+        nothing after its term already read every title, so its older windows
+        are empty.
         """
         if not query or limit <= 0 or not self._log._dir.exists():
             return []
+        if window and keys is not None:
+            # Before any *keys* membership test: an app's ownership check reads a
+            # transcript per key, so an older window would judge every session.
+            return SearchRows()
         title_filter: Callable[[str], bool] | None = None
         scope = split_title_scope(query)
         if scope is not None:
@@ -901,6 +885,8 @@ class SessionCatalogProjection:
                 return []
             title_filter = on_shown_title(scope.title_filter())
             if not scope.rest:
+                if window:
+                    return SearchRows()
                 return self._search_titles(title_filter, limit, keys, folders)
             # The rest is the query from here on: it is what the content gate
             # and the snippet look for, and the term only narrows the window.
@@ -929,6 +915,7 @@ class SessionCatalogProjection:
         with (
             _pinned(self._count_memo, gate.memo_keys),
             _pinned(self._snippet_memo, [snippet_group]),
+            quiet_ceiling_warnings() if window else contextlib.nullcontext(),
         ):
             return self._search_parsed(
                 query,
@@ -940,9 +927,10 @@ class SessionCatalogProjection:
                 gate,
                 title_filter,
                 snippets=snippets,
-                by_meaning=by_meaning,
+                by_meaning=by_meaning and not window,
                 meaning_accept=meaning_accept,
                 folders=folders,
+                window_index=window,
             )
 
     def _search_titles(
@@ -996,11 +984,12 @@ class SessionCatalogProjection:
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
+        window_index: int = 0,
     ) -> list[dict]:
         """The scoring and snippet half of :meth:`_search_sessions`.
 
         *title_filter*, when given (a ``title:`` query's term), makes the window
-        the newest scan-window count of sessions whose title it accepts, chosen
+        the *window_index*-th scan-window count of sessions whose title it accepts, chosen
         from every session after the memo prune. Judging a title reads no
         transcript, so an older session that ``title:x`` finds is still searched
         for ``title:x more``, and the cap still bounds the transcripts scored.
@@ -1020,16 +1009,16 @@ class SessionCatalogProjection:
         lister = self._log.list_sessions if keys is not None else self._log.list_sessions_indexed
         sessions = _searchable(lister())
         scan_window = _facade_search_scan_window()
-        window = sessions[:scan_window]
-        # The unscoped window's keys: the window the chunk pass indexes, so meaning
-        # coverage is judged over it.
-        indexable = {m["key"] for m in window}
-        self._log._prune_search_memos(indexable)
+        start = window_index * scan_window
+        # The unscoped newest window's keys: the window the chunk pass indexes, so
+        # meaning coverage is judged over it, and the one the memo prunes keep.
+        indexable = {m["key"] for m in sessions[:scan_window]}
+        if not window_index:
+            self._log._prune_search_memos(indexable)
         if folders is not None:
             # After the prune, which must see the unscoped window, and before the
             # window is cut, so the window counts this folder's sessions alone.
             sessions = folders.narrow(sessions, self._log._canonical_key)
-            window = sessions[:scan_window]
         # How much of the store the query could reach, for the results' note.
         # Unknown (0) for *keys* alone: judging ownership past the window is the
         # very read the window exists to bound. The counts leave out incognito
@@ -1038,34 +1027,56 @@ class SessionCatalogProjection:
         # tell it how many private sessions this machine holds.
         eligible = _visible_count(sessions) if keys is None else 0
         if title_filter is not None:
-            window = [m for m in sessions if title_filter(m.get("title") or "")]
-        if keys is not None:
-            # After the prune, which must see the whole window: the memos are
-            # shared with every unrestricted search.
-            window = [m for m in window if m["key"] in keys]
-        if title_filter is not None:
+            sessions = [m for m in sessions if title_filter(m.get("title") or "")]
+            if keys is not None:
+                sessions = [m for m in sessions if m["key"] in keys]
             # Counts of title matches name a topic, so they leave out incognito and
             # temporary sessions: a caller that filters those rows out must not
             # learn from the note how many private sessions carry a title.
-            eligible = _visible_count(window)
-            window = window[:scan_window]
-        # The window's size, not its visible sessions: how many private sessions
-        # sit inside it must not show in the note, or the window's size minus
-        # *searched* would count them. Private sessions still take window slots,
-        # so *searched* is an upper bound on the visible sessions scored: the note
-        # can overstate them, and a visible session pushed past the window by
-        # private ones can go unreported. An accurate count would reveal them.
-        searched = min(eligible, scan_window)
+            eligible = _visible_count(sessions)
+        if not window_index:
+            window = sessions[:scan_window]
+            if keys is not None and title_filter is None:
+                # After the prune, which must see the whole window: the memos are
+                # shared with every unrestricted search.
+                window = [m for m in window if m["key"] in keys]
+        elif start >= eligible:
+            window = []
+        else:
+            # The visible sessions past the newest window's cut: each older window
+            # takes the next W of them and the last takes the remainder (at most W
+            # plus the private sessions window 0 holds), so no visible session falls
+            # between two windows while the counts stay window-index ones.
+            rest = [
+                m
+                for m in sessions[scan_window:]
+                if not is_incognito_transcript(m.get("memory_mode"))
+            ]
+            offset = start - scan_window
+            last = start + scan_window >= eligible
+            window = rest[offset:] if last else rest[offset : offset + scan_window]
+        # The newest window's size, not its visible sessions: how many private
+        # sessions sit inside it must not show in the note, or the window's size
+        # minus *searched* would count them. Private sessions still take newest-
+        # window slots, so *searched* is an upper bound on the visible sessions
+        # scored: the note can overstate them, and a visible session pushed past
+        # the window by private ones can go unreported. An accurate count would
+        # reveal them.
+        searched = min(eligible, start + scan_window)
         # A never-used session still counts as searched, but is neither a hit nor a weight.
         window = [
             meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
         ]
-        allowed, rowids, postings = self._index_shortlist(window, needles)
+        # The content index covers the newest window, so it vouches for no session of
+        # an older one: asking it would cost a stat per session for nothing.
+        allowed, rowids, postings = (
+            (None, {}, None) if window_index else self._index_shortlist(window, needles)
+        )
         self._release_vouched_texts(rowids)
-        if keys is None and title_filter is None and folders is None:
-            # Only an unrestricted search sees every live session's row; one
-            # restricted by *keys*, a title or a folder would prune entries other
-            # callers still reach.
+        if keys is None and title_filter is None and folders is None and not window_index:
+            # Only an unrestricted search of the newest window sees every live
+            # session's row; one restricted by *keys*, a title or a folder, or one
+            # of an older window, would prune entries other callers still reach.
             self._prune_content_memos(rowids)
         needle_keys = gate.needle_keys
         phrase_key = gate.phrase_key
@@ -1233,9 +1244,15 @@ class SessionCatalogProjection:
                     searched=searched,
                     eligible=eligible,
                     semantic=semantic if keys is None else None,
+                    start=start,
+                    size=scan_window,
                 )
         return SearchRows(
-            self._result_rows(picked, keys, query), searched=searched, eligible=eligible
+            self._result_rows(picked, keys, query),
+            searched=searched,
+            eligible=eligible,
+            start=start,
+            size=scan_window,
         )
 
     def _result_rows(

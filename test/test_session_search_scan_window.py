@@ -383,7 +383,7 @@ async def test_the_dashboard_search_reports_the_cut(tmp_path: Path, monkeypatch)
     _configure_window(monkeypatch, 2)
     async with TestClient(TestServer(_make_app(ConversationLog(base_dir=tmp_path)))) as client:
         body = await (await client.get("/api/sessions/search", params={"q": "platypus"})).json()
-        assert body["scan"] == {"searched": 2, "total": 3}
+        assert body["scan"] == {"start": 0, "searched": 2, "total": 3}
         _configure_window(monkeypatch, 3)
         body = await (await client.get("/api/sessions/search", params={"q": "platypus"})).json()
         assert "scan" not in body
@@ -398,7 +398,7 @@ async def test_the_incognito_excluding_search_reports_the_cut(tmp_path: Path, mo
         params = {"q": "platypus", "exclude_incognito": "1"}
         body = await (await client.get("/api/sessions/search", params=params)).json()
         assert sorted(row["key"] for row in body["sessions"]) == ["middle", "newest"]
-        assert body["scan"] == {"searched": 2, "total": 3}
+        assert body["scan"] == {"start": 0, "searched": 2, "total": 3}
 
 
 def test_the_candidate_cap_is_the_ceiling_except_for_a_bare_title_query(monkeypatch) -> None:
@@ -424,11 +424,15 @@ def test_search_chat_history_says_when_older_sessions_were_not_searched(
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "platypus"})
     assert out == (
         "No matching conversations found. Searched the 2 most recent of 3 sessions; "
-        "older sessions were not searched."
+        "older sessions were not searched. To search older sessions (the next 1 session), "
+        "call again with window=1."
     )
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "unrelated"})
     assert "dashboard_chat-2" in out
-    assert "_Searched the 2 most recent of 3 sessions; older sessions were not searched._" in out
+    assert (
+        "_Searched the 2 most recent of 3 sessions; older sessions were not searched. "
+        "To search older sessions (the next 1 session), call again with window=1._"
+    ) in out
 
     _configure_window(monkeypatch, 3)
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "platypus"})
