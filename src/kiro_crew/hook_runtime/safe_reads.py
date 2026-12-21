@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         jsonl_util,
         logger,
         platform_compat,
+        security,
         sensitive_path_refusal,
         unc_probe_allowed,
     )
@@ -69,6 +70,28 @@ def _own_realpath(target: str) -> tuple[str, contextlib.AbstractContextManager[N
     except OSError:
         return os.path.realpath(target), contextlib.nullcontext()
     return resolved, caller_canonicalised(resolved)
+
+
+def _held_profile_folder_refusal(
+    written: str, opened: str, *, canonical_gate: bool
+) -> tuple[str, str] | None:
+    """``(spelling, reason)`` for the first spelling below that a profile-folder row refuses.
+
+    Each is matched as written (no expansion, no resolution), against those rows only: the
+    path as handed while a profile-folder root is held in its written spelling alone, and
+    the realpath the reader opens whenever the realpath gate reads it by an expansion (a set
+    ``$NAME`` in a folder name, which both expansions rewrite, so the gate never matched the
+    spelling opened). Any other realpath the gate already matched as written. One more lookup
+    of the roots per spelling judged, fail-closed on a stall as the gate's own.
+    """
+    spellings = [written] if security.profile_folder_held_as_written() else []
+    if gate_expands_spelling(opened) and opened not in spellings:
+        spellings.append(opened)
+    for spelling in spellings:
+        reason = security.profile_folder_refusal(spelling, canonical=canonical_gate)
+        if reason is not None:
+            return spelling, reason
+    return None
 
 
 def screen_file_path(
@@ -138,7 +161,7 @@ def screen_file_path(
         # `realpath` returns for a `..` that crosses a symlinked component, so
         # it is scoped to this branch: on POSIX the pre-change
         # resolve-through-every-symlink semantics stay byte-identical.
-        target = os.path.abspath(expanded)
+        target = written = os.path.abspath(expanded)
         # The ANCHORED form -- the exact string resolved and walked below --
         # is re-screened lexically: expansion (`~` on a roaming profile) or
         # anchoring (a CWD on a UNC share) can surface a UNC shape the raw
@@ -170,6 +193,11 @@ def screen_file_path(
             if reason is not None and not is_unverifiable_path_refusal(reason):
                 return PathDecline.REFUSED
             return PathDecline.UNCHECKED
+    if os.name == "nt":
+        held = _held_profile_folder_refusal(written, path, canonical_gate=canonical_gate)
+        if held is not None:
+            unchecked = classify_sensitive and is_unverifiable_path_refusal(held[1])
+            return PathDecline.UNCHECKED if unchecked else PathDecline.REFUSED
     return path
 
 
@@ -249,19 +277,25 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     rather than crash.
     """
     resolved, own = _own_realpath(os.path.expanduser(path))
+    judged = resolved
     with own:
         refusal = (
             canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
         )
+    if not refusal and os.name == "nt":
+        written = os.path.abspath(os.path.expanduser(path))
+        held = _held_profile_folder_refusal(written, resolved, canonical_gate=canonical_gate)
+        if held is not None:
+            judged, refusal = held
     if refusal:
-        # {resolved!r}, not {resolved}: the resolved target is caller/attacker
+        # {judged!r}, not {judged}: the judged spelling is caller/attacker
         # influenced (a symlink target is chosen by whoever wrote the link) and
         # this text reaches log records via ``exc_info`` — a raw newline in it
         # would forge a second record. The unverifiable wording is recognised by
         # its fixed prefix, which no path spelling can produce, and already
         # quotes the path; anything else is re-spelled here with the repr.
         if not is_unverifiable_path_refusal(refusal):
-            refusal = f"Blocked: access to sensitive path: {resolved!r}"
+            refusal = f"Blocked: access to sensitive path: {judged!r}"
         raise PermissionError(refusal)
 
     def authorize(fd: int) -> None:

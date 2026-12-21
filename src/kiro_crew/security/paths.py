@@ -516,6 +516,38 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
     return f"Blocked: access to sensitive path: {path_str}" if matched else None
 
 
+def profile_folder_refusal(path_str: str, *, canonical: bool = False) -> str | None:
+    """:func:`sensitive_path_refusal` matched against the Windows profile-folder rows' targets
+    alone (no scratch-root rule), which a spelling can name where its realpath does not;
+    *path_str* is matched as written (no expansion, no resolution); *canonical* answers as
+    :func:`canonical_path_refusal`."""
+    inline = False
+    if canonical:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            inline = True
+    rows = [d for d in _SENSITIVE_HOME_DIRS if d in _PROFILE_FOLDER_LEAVES]
+    try:
+        candidates = _spelling_forms(path_str, None, pre_resolved=True)
+        targets = _home_dir_targets(rows, inline=inline)
+    except PathResolutionStalled as exc:
+        return _stall_refusal(exc, path_str)
+    matched = any(_has_target_ancestor(c.casefold(), targets) for c in candidates)
+    return f"Blocked: access to sensitive path: {path_str}" if matched else None
+
+
+def profile_folder_held_as_written() -> bool:
+    """Whether a root only profile-folder rows name is off the logical home's drive.
+
+    :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
+    in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
+    Lexical: it reads the environment and asks no volume anything.
+    """
+    home = str(Path.home())
+    return any(_held_off_drive(_qualified_env_root(e), home) for e in _PROFILE_FOLDER_ONLY_ENVS)
+
+
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision, a stall
     still refuses, worded as the stall :func:`sensitive_path_refusal` words it."""
@@ -829,10 +861,42 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     return _anchored_home_targets(exclude_leaves, _SENSITIVE_HOME_DIRS)
 
 
+def credential_rule_targets() -> tuple[str, ...]:
+    """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
+    root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
+    Blocking (resolves the roots); call it off the loop."""
+    roots = _resolve_root_anchors(str(Path.home()))
+    masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
+    return (*masked, *_profile_folder_written_targets(roots))
+
+
+def _profile_folder_written_targets(roots: _ResolvedRoots) -> tuple[str, ...]:
+    """Each profile-folder store under a moved folder as configured (fully qualified), and each
+    one where *roots* find its folder, in the floor's plain spellings: the mask holds one only on
+    the home's drive. No store is looked up."""
+    home, stores = str(Path.home()), list[str]()
+    rows = [
+        (leaf, root, found, under)
+        for leaf, envs, under in _OVERRIDE_ANCHORED_LEAVES
+        if leaf in _PROFILE_FOLDER_LEAVES
+        for env, root, found in roots.profile_roots
+        if env in envs and root
+    ]
+    for leaf, root, found, under in rows:
+        written = os.path.join(root, *_leaf_segments(under))
+        if os.path.normcase(written) != os.path.normcase(os.path.join(home, *_leaf_segments(leaf))):
+            stores.append(written)
+        if found:
+            stores.append(os.path.join(found, *_leaf_segments(under)))
+    folds = (str, _fold_same_file_alias, _fold_unc_namespace)
+    return tuple(sorted({fold(store) for store in stores for fold in folds}))
+
+
 def _anchored_home_targets(
-    exclude_leaves: tuple[str, ...], leaves: Sequence[str]
+    exclude_leaves: tuple[str, ...], leaves: Sequence[str], *, roots: _ResolvedRoots | None = None
 ) -> tuple[str, ...]:
-    """*leaves* less *exclude_leaves*, anchored as :func:`sandbox_credential_targets` says."""
+    """*leaves* less *exclude_leaves*, anchored as :func:`sandbox_credential_targets` says, on
+    *roots* when the caller already resolved them."""
     excluded = set(exclude_leaves)
     listed = set(leaves)
     kept = [d for d in leaves if d not in excluded]
@@ -845,7 +909,7 @@ def _anchored_home_targets(
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
     # adapter on expiry rather than starting it unmasked.
-    resolved = _resolve_root_anchors(str(Path.home()))
+    resolved = roots or _resolve_root_anchors(str(Path.home()))
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -872,14 +936,18 @@ def _anchored_home_targets(
     # KAS's key store follows ``KIRO_HOME``, as it does in the read gate.
     if resolved.kiro_home and _KAS_KEYS_DIR in kept:
         targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
-    # An adapter's credential store follows that adapter's own home override.
+    # A credential store follows its own home override, a profile-folder row its folder as found,
+    # else as configured. One whose root is off the drive of both home spellings is not masked:
+    # the file tools refuse it, and a volume the mask never checked must not refuse a harness start.
     adapter_roots = dict(resolved.adapter_roots)
+    profile_roots = {env: found or root for env, root, found in resolved.profile_roots}
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
         if leaf in excluded or leaf not in listed:
             continue
+        profile = leaf in _PROFILE_FOLDER_LEAVES
         for env in root_envs:
-            root = adapter_roots.get(env)
-            if root:
+            root = profile_roots.get(env) if profile else adapter_roots.get(env)
+            if root and (not profile or _on_drive_of(root, *home_anchors)):
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
     # A named policy file is masked wherever its home leaf is, while its loader opens a file.
     for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
@@ -1023,6 +1091,8 @@ from .paths_lists import (  # noqa: E402
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
     _POLICY_FILE_ENVS,
+    _PROFILE_FOLDER_LEAVES,
+    _PROFILE_FOLDER_ONLY_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1031,11 +1101,16 @@ from .paths_lists import (  # noqa: E402
 )
 from .paths_resolver import (  # noqa: E402
     PathResolutionStalled,
+    _fold_same_file_alias,
+    _fold_unc_namespace,
     _fold_windows_alias,
+    _held_off_drive,
     _is_device_namespace,
+    _on_drive_of,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
+    _qualified_env_root,
 )
 from .paths_targets import (  # noqa: E402
     _OVERRIDE_ANCHORED_LEAVES,
@@ -1049,6 +1124,7 @@ from .paths_targets import (  # noqa: E402
     _resolve_expanded_inline,
     _resolve_root_anchors,
     _ResolvedRoots,
+    _spelling_forms,
     _target_ancestors,
 )
 
@@ -1074,6 +1150,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Listed,
     )
     from kiro_crew.security.paths_lists import (  # noqa: F401
+        _APPDATA_ANCHORED_LEAVES,
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,
@@ -1128,7 +1205,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _expanded_spellings,
         _extend_cooldown,
         _fold_loopback_admin_share,
-        _fold_same_file_alias,
         _fold_windows_namespace,
         _inline_bounded,
         _is_unc_path,
@@ -1165,6 +1241,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,
+        _ADAPTER_SPELLING_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
         _APP_ROWS_ABANDON_SECS,
@@ -1174,6 +1251,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
         _OVERRIDE_ROOT_ENVS,
+        _PROFILE_FOLDER_ENVS,
         _TTL_COST_RATIO_DEFAULT,
         _TTL_COST_RATIO_ENV,
         _TTL_COST_RATIO_MAX,
@@ -1204,7 +1282,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rebuild_targets_bounded,
         _report_expiry_pin,
         _resolved_root_key,
-        _spelling_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
@@ -1228,6 +1305,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         AUTH_SQLITE_DB,
         AUTH_SQLITE_SIDECAR_SUFFIXES,
         fenced_home_dirs,
+        override_anchored_leaves,
     )
     from kiro_crew.memory_stores import (  # noqa: F401
         MEMORY_STORES_DIR_NAME,

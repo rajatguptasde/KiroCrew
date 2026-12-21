@@ -191,6 +191,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _held_profile_folder_refusal,
     _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
