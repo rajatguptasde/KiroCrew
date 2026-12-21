@@ -3,7 +3,7 @@
  * only the panel's own surface shows on the transparent window (index.html
  * marks the document before its first paint), and sized, so the window holds
  * the surface through every change of face. The window clamps the size and
- * keeps its top edge and its horizontal center
+ * keeps its top-left corner, the orb's spot
  * (`runtime/desktop-agent/panel-window.js`, `fitSize`); it never animates
  * itself, since the surface does.
  */

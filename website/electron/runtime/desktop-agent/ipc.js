@@ -29,10 +29,12 @@
 // can open: the field takes the keys, and it is never a listen, a send or a
 // stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
 // ends its own listening and sends) and `desktop-agent:panel-hidden` (the
-// panel's window hid, so the panel ends its listening) to the panel,
+// panel's window hid, so the panel ends its listening) and
+// `desktop-agent:panel-shown` (it is in view again) to the panel,
 // `desktop-agent:stop-other-voice` to every other dashboard document.
 
 const { SUGGESTED_HOTKEY } = require("./hotkey");
+const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
@@ -221,12 +223,15 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
   // false when it was refused: the panel asks for a run only after the shell
   // took its live report, so every run it starts is one the shell stops when
   // the panel goes away. A report that waited on the gate while the panel went
-  // away answers false: its turn finds no panel.
+  // away answers false: its turn finds no panel. `tray` is the menu bar
+  // item's face from a closed list (tray-face.js `TRAY_FACES`); a missing or
+  // unknown one reads as `rest`.
   ipcMain.handle("desktop-agent:state", async (event, state) => {
     if (!state || typeof state !== "object") return false;
     const live = state.live === true;
     const listening = state.listening === true;
-    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening }));
+    const tray = reportedTrayFace(state.tray);
+    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening, tray }));
   });
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));

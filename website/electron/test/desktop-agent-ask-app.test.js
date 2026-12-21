@@ -31,7 +31,8 @@ async function turnedOn(options) {
   return h;
 }
 
-const sentChannels = (wc) => wc.sent.map(([channel]) => channel);
+/** What the panel's document heard, that it shows left out (its own test below). */
+const sentChannels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => channel !== "desktop-agent:panel-shown");
 const focused = (win) => win.calls.filter(([name]) => name === "focus").length;
 
 /** The panel shown, loaded and reporting a run, as an ask during a run finds it. */
@@ -453,4 +454,36 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   const refreshed = main.indexOf("await desktopAgent.refresh();\n  deepLinks?.desktopAgentReady();", connected);
   assert.ok(refreshed > connected, "a held ask waits for the gateway and the agent's read");
   assert.equal(main.split("askLaunch()").length - 1, 1, "and never read again, so a later link cannot hide a shown window");
+});
+
+test("the panel's document hears each time it is in view again, after a summons that showed it, and never behind a lock", BOUNDED, async () => {
+  const h = await turnedOn();
+  const wc = (await liveRun(h)).webContents;
+  const win = h.panel();
+  assert.equal(await h.invoke("desktop-agent:state", wc, { live: false }), true);
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  await settled();
+  const heard = async (act) => {
+    wc.sent.length = 0;
+    act();
+    await settled();
+    return wc.sent.map(([channel]) => channel);
+  };
+  const [SUMMON, SHOWN] = ["desktop-agent:summon", "desktop-agent:panel-shown"];
+  assert.deepEqual(await heard(() => win.hide()), [HIDDEN]);
+  assert.deepEqual(await heard(() => h.agent.ask()), [SUMMON, SHOWN]);
+  // macOS shows it, with no summons.
+  win.hide();
+  assert.deepEqual(await heard(() => win.showInactive()), [SHOWN]);
+  // A lock covers a shown window; the unlock says it is in view.
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("lock-screen")), [HIDDEN]);
+  assert.deepEqual(await heard(() => { win.hide(); win.showInactive(); }), [HIDDEN]);
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("unlock-screen")), [SHOWN]);
+  win.hide();
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("unlock-screen")), []);
+  // The Ask app's Quit ends the listening and leaves the panel where it is.
+  win.showInactive();
+  await settled();
+  assert.deepEqual(await heard(() => h.agent.askAppQuit()), [HIDDEN, SHOWN]);
+  h.agent.dispose();
 });

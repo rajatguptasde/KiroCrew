@@ -15,11 +15,20 @@ export function answerRejectionReason(err: unknown): string | undefined {
   }
 }
 
+/** A card's unsent answers by question: typed words as typed, one pick as its
+ *  label, and the picks of a question of several as their labels, since a label
+ *  can hold what joins them. `answersOf` joins them for the agent. */
+export type DraftAnswers = Record<string, string | string[]>
+
+/** *drafts* as they are submitted: each answer one trimmed string. */
+export const answersOf = (drafts: DraftAnswers): Record<string, string> =>
+  Object.fromEntries(Object.entries(drafts).map(([question, answer]) => [question, (typeof answer === 'string' ? answer : answer.join(', ')).trim()]))
+
 /** Answers as composer text: a lone answer bare, several as Q/A pairs. */
-export function answersAsText(answers: Record<string, string>): string {
+export function answersAsText(answers: DraftAnswers): string {
   // Drafts keep custom text as typed (a trailing space included); the text handed
   // to a composer is the finished answer, so trim it like a submit does.
-  const pairs = Object.entries(answers).map(([question, answer]) => [question, answer.trim()] as const)
+  const pairs = Object.entries(answersOf(answers))
   if (pairs.length === 1) return pairs[0][1]
   return pairs
     .map(([question, answer]) => i18nT('components.pendingQuestionCard.qa_pair', { question, answer }))
