@@ -8,6 +8,7 @@ instead, and refuse when that count cannot be taken.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -723,6 +724,20 @@ def test_the_replay_mask_names_secret_fields_by_the_walkers_rule() -> None:
     mask_auto = screencast._MASK_JS.split("const AUTO=[", 1)[1].split("];", 1)[0]
     assert tuple(w.strip("'") for w in mask_auto.split(",")) == dom_census.SECRET_AUTOCOMPLETE
     assert "input,textarea" in screencast._MASK_JS
+    # The desktop annotation overlay names page elements by a copy of the same rule.
+    helpers = Path(__file__).parents[1] / "website" / "electron" / "browser-page-helpers.js"
+    overlay = helpers.read_text(encoding="utf-8").split("var SECRET_NAME_RE = /", 1)[1]
+    assert overlay.split("/i;", 1)[0] == dom_census.SECRET_NAME_RE.pattern
+    # Every copy passes the same inputs that hold no typed value.
+    kinds = dom_census.NO_VALUE_TYPES
+    assert helper_worker._NO_VALUE_TYPES == kinds
+    assert (
+        f"NO_VALUE_TYPES = {json.dumps(list(kinds), separators=(',', ':'))};" in ops.WALKER_SOURCE
+    )
+    assert json.dumps(list(kinds)) in helpers.read_text(encoding="utf-8")
+    assert (
+        f"const NOVAL={list(kinds)};".replace(" '", "'").replace(" [", "[") in screencast._MASK_JS
+    )
 
 
 class _Cdp:

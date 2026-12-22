@@ -572,7 +572,9 @@ def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser)
     }
     out = run(ops.run_op("type", {"text": "users \u00d7 spend"}, fake.ctx()))
     assert out["ok"] is True
-    assert fake.calls[-2:] == [
+    # Focus is asked for again in between: the page may move it as the selection goes.
+    sent = [c for c in fake.calls if c[0] in ("press_key", "type_text")]
+    assert sent == [
         ("press_key", {"key": "Delete", "modifiers": 0}),
         ("type_text", {"text": "users \u00d7 spend"}),
     ]

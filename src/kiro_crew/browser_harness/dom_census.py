@@ -14,9 +14,12 @@ from typing import Any
 
 #: ``autocomplete`` tokens that name a secret (the replay mask's rule).
 SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-csc")
+#: Input types that are only pressed or ticked. They hold no typed value, so a secret
+#: name does not make one a secret field (the walker's ``NO_VALUE_TYPES``).
+NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 SECRET_NAME_RE = re.compile(
-    r"(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)",
+    r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",
     re.IGNORECASE,
 )
 
@@ -59,19 +62,25 @@ def walk(root: Any) -> Iterator[tuple[dict[str, Any], bool]]:
 
 def is_secret_field(node: dict[str, Any]) -> bool:
     """Whether a DOM node is a field the walker's ``secretish`` names a secret."""
-    if node["nodeName"].upper() not in ("INPUT", "TEXTAREA"):
+    tag = node["nodeName"].upper()
+    if tag not in ("INPUT", "TEXTAREA"):
         return False
     flat = node.get("attributes") or []
     if not isinstance(flat, list):
         raise MalformedDocument("malformed node")
     attrs = {str(flat[i]).lower(): str(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
-    if attrs.get("type", "").lower() == "password" or "data-kc-asked" in attrs:
+    # Only an input has a type: a page can write the attribute on a textarea too.
+    kind = attrs.get("type", "").lower() if tag == "INPUT" else ""
+    if kind == "password" or "data-kc-asked" in attrs:
         return True
+    if kind in NO_VALUE_TYPES:
+        return False
     auto = attrs.get("autocomplete", "").lower()
     if any(word in auto.split() for word in SECRET_AUTOCOMPLETE):
         return True
-    named = " ".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
-    # Both spellings: ``apiKey`` matches as written, ``otpCode`` only once split.
+    named = "|".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
+    # As written, and split: ``otpCode`` matches only once split. The bar keeps the end
+    # of one attribute and the start of the next from reading as one name.
     return bool(SECRET_NAME_RE.search(named) or SECRET_NAME_RE.search(split_camel(named)))
 
 

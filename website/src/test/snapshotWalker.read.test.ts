@@ -494,7 +494,8 @@ describe('read, protected custom fields', () => {
     setHtml(document.getElementById('host')!.attachShadow({ mode: 'open' }), '<span>SHADOW-SECRET</span>')
     withBoxes()
     const api = walker()
-    const ref = api.snapshot().nodes.find((n) => n.name === 'child')!.ref!
+    // A part of the field has no name of its own.
+    const ref = api.snapshot().nodes.find((n) => n.role === 'link' && n.name === '')!.ref!
     expect(api.read(null).content).toBe('kept prose')
     expect(api.read(ref).content).not.toContain('OTP-123456')
   })
