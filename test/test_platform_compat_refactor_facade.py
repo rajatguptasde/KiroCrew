@@ -341,7 +341,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
         _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
-        _query_job_member_pids windows_tree_job_member_pids
+        _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree

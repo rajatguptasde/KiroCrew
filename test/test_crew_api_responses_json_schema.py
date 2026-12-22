@@ -402,7 +402,12 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
     first, nudge = turn.entered
     assert nudge["slot"] is first["slot"]
     assert segments_of(nudge["message"]) == ((SOURCE_INJECTED, structured.NUDGE),)
-    assert nudge["kwargs"] == {"_directive_user_origin": True, "_message_is_typed": False}
+    assert nudge["kwargs"] == {
+        "_directive_user_origin": True,
+        "_message_is_typed": False,
+        "_commands_off": False,
+        "_expansions_off": False,
+    }
 
 
 @pytest.mark.asyncio

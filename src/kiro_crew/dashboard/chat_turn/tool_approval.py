@@ -43,6 +43,7 @@ from kiro_crew.name_grant import log_decline, shell_command_for_event, should_lo
 # Kept on the runner facade's surface (its base-name contract); the refusal label
 # is now chosen by ``_audit_approve_refused`` through ``batch_guard.refusal_outcome``.
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR  # noqa: F401
+from kiro_crew.remote_turn import is_turn
 from kiro_crew.security.deny_waiver import deny_key_description
 from kiro_crew.security.readonly_bash import command_invokes_git, is_read_only_bash
 from kiro_crew.tool_gate_busy import hook_gate_busy
@@ -196,12 +197,15 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
     Strictly additive: the scope is consulted only when the slot carries a key.
     A Bot's job turn takes no Trust; *granted* asks whether the grant is on anyway,
     for a check that holds back because of it (``turn_ending``, the channel host).
+    A remote credential's turn takes neither, also one granted while it runs.
 
     Deliberately does NOT renew the grant. The task runner slides its grant forward
     on tool activity because the run's own progress is the liveness signal; a crew's
     signal is its watchdog, and renewing here would let a crew whose watchdog died
     keep its grant alive off its own tool calls — which is the bound this is for.
     """
+    if is_turn(getattr(slot, "key", "")):
+        return False
     if getattr(slot, "_trust", False):
         return granted or not _bg().slot_asks_nobody(slot)  # a Bot's job turn takes none
     scope = str(getattr(slot, "_trust_scope", "") or "")
@@ -214,6 +218,12 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
         # ceiling's ``trust`` verdict masks it on every approval, as at arming.
         return False
     return bool(safety_override().is_scope_active(scope))
+
+
+def _reads_trusted(turn: Any, slot: Any) -> bool:
+    """Whether Reads answers: not in a Bot's job wake, nor in a remote credential's turn."""
+    asks = is_turn(getattr(slot, "key", "")) or _bg().wake_asks_nobody(turn, slot)
+    return bool(slot._trust_reads) and not asks
 
 
 def _auto_approve_reason(slot: Any, yolo_active: bool) -> str:
@@ -835,7 +845,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 # ``classifier_only``: it unlocks that one proof and
                 # nothing else, and the auto-approve it yields walks the
                 # same hook branch below. Never in a Bot's job wake (no grant).
-                trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
+                trust_reads=_reads_trusted(turn, slot),
                 # The hook branch below fires the PreToolUse hooks on an
                 # auto-approve too, so the gate may answer a grant a hook held.
                 pre_tool_hooks_fire=True,
@@ -1582,12 +1592,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         and _approve_for_me_allows(state, session_key, event)
     )
     if (
-        slot._trust_reads
+        _reads_trusted(turn, slot)
         and not slot_trusted
         and not yolo_active
         and cmd
         and not _child_low_fidelity
-        and not (_card_turn or _bg().wake_asks_nobody(turn, slot))
+        and not _card_turn
     ):
         # Trust-reads never auto-approves git: git reads
         # ``.git/config`` on every invocation and ``core.fsmonitor``
@@ -1829,7 +1839,7 @@ async def _rejudge_overridden_call(
             app=slot._app or "",
             **hook_gate_kwargs(event),
             resolved_agent=read_effective_agent(turn.client),
-            trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
+            trust_reads=_reads_trusted(turn, slot),
             deny_waivers=_override_waivers(turn, offer),
         )
     if result.action == TOOL_DENY:

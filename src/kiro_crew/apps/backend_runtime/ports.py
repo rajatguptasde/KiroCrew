@@ -11,15 +11,25 @@ never by the port merely being open.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import time
 from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.backend_runtime import _FACADE
-from kiro_crew.apps.backend_runtime.pidfile import _proc_start_time, _read_pidfile
+from kiro_crew.apps.backend_runtime.pidfile import (
+    _proc_start_time,
+    _read_pidfile,
+    _read_pidfile_for_update,
+)
 from kiro_crew.apps.backend_runtime.probe import _health_probe
-from kiro_crew.apps.backend_runtime.tracking import _lock, _processes, _spawn_publication_owner
+from kiro_crew.apps.backend_runtime.tracking import (
+    _in_motion,
+    _lock,
+    _processes,
+    _spawn_publication_owner,
+)
 from kiro_crew.apps.manager import get_app_manifest
 
 logger = logging.getLogger(_FACADE)
@@ -40,10 +50,15 @@ _MAX_PORT = 9200
 _SPAWN_SURVIVAL_CHECKS = 8
 _SPAWN_SURVIVAL_INTERVAL = 0.2
 _PID_ANCESTRY_MAX_DEPTH = 8  # bound the parent walk when proving listener ownership
+_PID_CHAIN_MAX = 64  # bound the same walk when a caller past it must be refused
 _PORT_PROBE_TIMEOUT = 0.15  # cheap loopback gate before the costly port->PID lookup
 
 
 _allocated_ports: dict[str, int] = {}  # app_name -> port
+# Each backend this gateway launched, (app name, Popen), for as long as it or what it left
+# in its process group (POSIX) or tree Job (Windows) runs, a stopped one included. The
+# Popen holds the pid on Windows, and the group does on POSIX. Under `_lock`.
+_launched: list[tuple[str, Any]] = []
 
 
 class PortUnavailableError(RuntimeError):
@@ -371,6 +386,98 @@ def spawned_backend_owns_pid(pid: int) -> bool:
     verdict and not the identity.
     """
     return spawned_backend_owner(pid) is not None
+
+
+def _note_launched(app_name: str, proc: Any) -> None:
+    """Keep *proc* as a backend of *app_name*."""
+    with _lock:
+        _forget_the_ended()
+        _launched.append((app_name, proc))
+
+
+def _forget_the_ended() -> None:
+    """Drop each launched backend that left nothing running, before its pid is another's.
+    Under `_lock`."""
+    _launched[:] = [(name, proc) for name, proc in _launched if _left_something(proc)]
+
+
+def _left_something(proc: Any) -> bool:
+    """Whether the launched backend *proc*, or a process it left behind, still runs."""
+    if proc.poll() is None:
+        return True
+    if platform_compat.IS_POSIX:
+        # A live process with this pid is a new one: no pid is reused while its group lives.
+        return platform_compat.pgroup_exists(proc.pid) and not platform_compat.pid_exists(proc.pid)
+    return _job_members(proc.pid) != []
+
+
+def _job_members(root: int) -> list[int] | None:
+    """The live processes in the tree Job of the Windows backend *root*; none when it has
+    no Job, None when the Job cannot be read."""
+    members = platform_compat.windows_tree_job_member_pids(root)
+    return [] if members is None and not platform_compat.windows_tree_keeps_job(root) else members
+
+
+def _pids_over(pid: int) -> set[int]:
+    """*pid*, every process above it, and on POSIX its session's leader, which a backend is
+    of what it starts and stays once it has exited. The chain ends at a parent that has
+    exited or cannot be read, as a terminal's does on Windows and macOS: another user's
+    process is no backend. Raises ``OSError`` when it is too long or *pid* is gone."""
+    over = {pid}
+    current = pid
+    for _ in range(_PID_CHAIN_MAX):
+        current = platform_compat.get_ppid(current)
+        # A pid taken again can close the chain into a ring on Windows.
+        if current <= 0 or current in over:
+            return over | ({os.getsid(pid)} if platform_compat.IS_POSIX else set())
+        over.add(current)
+    raise OSError("the caller's process chain is too long")
+
+
+def known_backend_owner(pid: int) -> str | None:
+    """The name of the app whose backend *pid* is or descends from, or None.
+
+    Wider than :func:`spawned_backend_owner`, for a caller that must refuse every app: it
+    also names one this gateway adopted, one an earlier gateway started that is still in the
+    pidfile, and what a stopped or exited one left in its process group or Job. A recorded
+    pid counts unless its start time shows it is another process now. Raises ``OSError``
+    when it cannot tell: the pidfile or a Job cannot be read, the process chain is too long,
+    or a backend is being launched or stopped. A process that left both its backend's tree
+    and its session is not found.
+    """
+    with _lock:
+        if _in_motion:
+            raise OSError("an app backend is being launched or stopped")
+        roots: list[tuple[str, int, str | None]] = []
+        _forget_the_ended()
+        launched = list(_launched)
+        for name, ap in _processes.items():
+            if ap.proc is not None:
+                roots.append((name, ap.pid, ap.pid_start_time))
+            roots += [(name, root, ap.adopted_start_times.get(root)) for root in ap.adopted_pids]
+    rows = _read_pidfile_for_update()
+    if rows is None:
+        raise OSError("the app-backend pidfile cannot be read")
+    roots += [
+        (name, row["pid"], row.get("start_time"))
+        for name, row in rows.items()
+        if isinstance(row, dict) and isinstance(row.get("pid"), int)
+    ]
+    over = _pids_over(pid)
+    for name, proc in launched:
+        if proc.pid in over:
+            return name
+        if platform_compat.IS_WINDOWS:
+            if (members := _job_members(proc.pid)) is None:
+                raise OSError("an app backend's Job cannot be read")
+            if pid in members:
+                return name
+    for name, root, recorded in roots:
+        if root in over:
+            live = _proc_start_time(root)
+            if live is None or recorded in (None, live):
+                return str(name)
+    return None
 
 
 def recorded_backend_port(app_name: str) -> int | None:

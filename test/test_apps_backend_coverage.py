@@ -31,6 +31,7 @@ import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from apps_backend_coverage_helpers import _isolated_module_state  # noqa: F401
@@ -47,6 +48,8 @@ from apps_backend_coverage_helpers import (
 
 import kiro_crew.apps.backend as bmod
 from kiro_crew.apps.backend import AppProcess
+from kiro_crew.apps.backend_runtime import ports
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 def test_lifecycle_mutation_is_confined_to_declared_owners() -> None:
@@ -373,6 +376,120 @@ class TestSpawnedBackendOwnsPid:
         assert free == [True]
 
 
+class TestKnownBackendOwner:
+    """Every backend an app may still run is named, whoever started it."""
+
+    @pytest.fixture(autouse=True)
+    def _host(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        # 22 runs under 11; 44 and 55 are in a session whose leader is 11 and
+        # UNALLOCATABLE_PID; every process started at "then".
+        floor = _floor_monkeypatch
+        leaders = {44: 11, 55: UNALLOCATABLE_PID}
+        floor.setattr(bmod, "_processes", {})
+        floor.setattr(bmod.platform_compat, "get_ppid", lambda pid: {22: 11, 1: 0}.get(pid, 1))
+        floor.setattr(bmod.platform_compat, "IS_POSIX", True)
+        floor.setattr(ports.os, "getsid", lambda pid: leaders.get(pid, pid), raising=False)
+        floor.setattr(ports, "_proc_start_time", lambda _pid: "then")
+        floor.setattr(ports, "_read_pidfile_for_update", dict)
+
+    @pytest.mark.parametrize("pid, owner", [(11, "app"), (22, "app"), (33, None)])
+    def test_an_adopted_backend_and_its_children(self, monkeypatch, pid, owner) -> None:
+        adopted = AppProcess(
+            app_name="app", proc=None, adopted_pids=[11], adopted_start_times={11: "then"}
+        )
+        monkeypatch.setattr(bmod, "_processes", {"app": adopted})
+        assert bmod.known_backend_owner(pid) == owner
+
+    @pytest.mark.parametrize("pid, owner", [(11, "app"), (22, "app"), (33, None)])
+    def test_one_an_earlier_gateway_left_in_the_pidfile(self, monkeypatch, pid, owner) -> None:
+        rows = {"odd": 4242, "app": {"pid": 11, "start_time": "then", "port": 9110}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        assert bmod.known_backend_owner(pid) == owner
+
+    @pytest.mark.parametrize("live, owner", [("later", None), (None, "app")])
+    def test_only_a_proven_new_process_is_let_off(self, monkeypatch, live, owner) -> None:
+        rows = {"app": {"pid": 11, "start_time": "then"}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        monkeypatch.setattr(ports, "_proc_start_time", lambda _pid: live)
+        assert bmod.known_backend_owner(11) == owner
+
+    def test_one_whose_parent_exited_is_found_by_its_session(self, monkeypatch) -> None:
+        rows = {"app": {"pid": 11, "start_time": "then"}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        monkeypatch.setattr(ports, "_proc_start_time", lambda _pid: None)
+        assert bmod.known_backend_owner(44) == "app"
+
+    @pytest.mark.parametrize("group_left", [True, False])
+    def test_what_a_stopped_backend_left_in_its_group(self, monkeypatch, group_left) -> None:
+        root = MagicMock(pid=UNALLOCATABLE_PID)
+        root.poll.return_value = 0
+        monkeypatch.setattr(ports, "_launched", [("app", root)])
+        monkeypatch.setattr(bmod.platform_compat, "pgroup_exists", lambda _pid: group_left)
+        monkeypatch.setattr(bmod.platform_compat, "pid_exists", lambda _pid: False)
+        assert bmod.known_backend_owner(55) == ("app" if group_left else None)
+        assert (("app", root) in ports._launched) is group_left
+        ports._launched[:] = [("app", root)]
+        ports._note_launched("next", MagicMock(pid=UNALLOCATABLE_PID))
+        assert (("app", root) in ports._launched) is group_left
+
+    @pytest.mark.parametrize("members, owner", [([33], "app"), ([], None), (None, OSError)])
+    def test_what_a_backend_left_in_its_windows_job(self, monkeypatch, members, owner) -> None:
+        root = MagicMock(pid=UNALLOCATABLE_PID)
+        root.poll.return_value = 0
+        monkeypatch.setattr(ports, "_launched", [("app", root)])
+        monkeypatch.setattr(bmod.platform_compat, "IS_POSIX", False)
+        monkeypatch.setattr(bmod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            bmod.platform_compat, "windows_tree_job_member_pids", lambda _root: members
+        )
+        monkeypatch.setattr(bmod.platform_compat, "windows_tree_keeps_job", lambda _root: True)
+        if owner is OSError:
+            with pytest.raises(OSError):
+                bmod.known_backend_owner(33)
+        else:
+            assert bmod.known_backend_owner(33) == owner
+
+    @pytest.mark.parametrize("depth, owner", [(20, "app"), (100, OSError)])
+    def test_a_deep_child_is_named_or_not_answered(self, monkeypatch, depth, owner) -> None:
+        above = {1000 + n: 1001 + n for n in range(depth)} | {1000 + depth: 11, 11: 1, 1: 0}
+        monkeypatch.setattr(bmod.platform_compat, "get_ppid", above.__getitem__)
+        monkeypatch.setattr(
+            ports, "_read_pidfile_for_update", lambda: {"app": {"pid": 11, "start_time": "then"}}
+        )
+        if owner is OSError:
+            with pytest.raises(OSError):
+                bmod.known_backend_owner(1000)
+        else:
+            assert bmod.known_backend_owner(1000) == owner
+
+    def test_a_parent_of_another_user_ends_the_chain(self, monkeypatch) -> None:
+        """macOS does not show the root-owned process above a terminal."""
+        monkeypatch.setattr(bmod.platform_compat, "get_ppid", lambda _pid: -1)
+        assert bmod.known_backend_owner(33) is None
+
+    def test_no_answer_while_a_backend_is_stopped(self, monkeypatch) -> None:
+        asked = []
+
+        def _signal(*_args) -> None:
+            with pytest.raises(OSError):
+                bmod.known_backend_owner(33)
+            asked.append(True)
+
+        proc = MagicMock(pid=UNALLOCATABLE_PID)
+        proc.poll.return_value = None
+        app = AppProcess("app", pid=UNALLOCATABLE_PID, proc=proc)
+        monkeypatch.setattr(bmod, "_processes", {"app": app})
+        monkeypatch.setattr(bmod, "_signal_backend_tree", _signal)
+        bmod.stop_app_backend("app")
+        assert asked == [True]
+        assert bmod.known_backend_owner(33) is None
+
+    def test_a_pidfile_that_cannot_be_read_is_no_answer(self, monkeypatch) -> None:
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: None)
+        with pytest.raises(OSError):
+            bmod.known_backend_owner(33)
+
+
 # start_app_backend coordination
 
 
@@ -671,6 +788,9 @@ class TestSpawnPublicationOwnership:
 
         def _survived(proc: _FakeProc, _port: int | None = None) -> bool:
             if proc.pid == 701:
+                # Launched and named by no record yet: no caller can be told from it.
+                with pytest.raises(OSError):
+                    bmod.known_backend_owner(701)
                 restart_child_spawned.set()
                 assert allow_restart_publication.wait(_SPAWN_RACE_CEILING_SECS)
             return True

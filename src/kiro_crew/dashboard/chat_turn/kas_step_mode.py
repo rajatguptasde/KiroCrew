@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.remote_turn import is_turn
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -34,7 +36,7 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, 
         )
         if yolo or _slot_is_trusted(slot):
             return "trust", _auto_approve_reason(slot, yolo)
-        if getattr(slot, "_trust_reads", False):
+        if getattr(slot, "_trust_reads", False) and not is_turn(getattr(slot, "key", "")):
             return "trust_reads", "trust_reads"
         return "normal", ""
 

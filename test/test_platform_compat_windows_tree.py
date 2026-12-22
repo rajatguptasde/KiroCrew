@@ -1238,6 +1238,8 @@ class TestWindowsTreeJobMemberPids:
 
         monkeypatch.setattr(pc, "_query_job_member_pids", query)
         assert pc.windows_tree_job_member_pids(100) == [100, 101, 102]
+        assert pc.windows_tree_keeps_job(100) is True
+        assert pc.windows_tree_keeps_job(101) is False
         assert reads == [(7001, pc._JOB_MEMBER_READ_CAPACITY)]
 
     def test_a_job_larger_than_the_first_buffer_is_read_once_more_at_its_size(

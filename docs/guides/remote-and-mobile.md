@@ -663,8 +663,17 @@ read-only.
 To expose only the Crew API (no dashboard page, no cookie), point the proxy at
 the entry port instead: set `dashboard.entry_port` to a port from 1024 to 65535
 with `kirocrew config set` and restart. The gateway then also listens on that
-port on `127.0.0.1` and `::1`. It serves Crew API routes only, refuses Owner
-routes, and treats every request as forwarded. The proxy must send a `Host` of
+port on `127.0.0.1` and `::1`. It serves Crew API routes only, and treats every
+request as forwarded. It refuses Owner routes, except the few that a credential
+made with `kirocrew grants create-remote` may use, such as answering a tool
+approval. A program that runs Bot turns with nobody at the gateway needs both
+`--scope responses:write` and `--scope approvals:answer`: a tool that needs
+approval waits for an answer, whatever mode the Bot is on, and is declined after
+10 minutes without one (`agent.tool_approval_timeout_secs`). Tools you approved
+in advance, in the agent's settings, in a hook or with YOLO for the whole
+gateway, run without asking, also with `responses:write` alone. They can include
+reading files and opening web pages, so what a Bot can read may be sent out. The
+proxy must send a `Host` of
 `127.0.0.1`, `[::1]` or `localhost`; any other `Host` gets `400`. Linux and
 macOS only for now. See
 [dashboard-token-auth.md](../system-specs/modules/dashboard-token-auth.md)

@@ -769,6 +769,8 @@ async def apply_approval_mode(
     swept: set[str] = set()
     # If any slot has a pending approval and mode is trust/yolo, auto-approve it
     if mode in ("trust", "yolo"):
+        from kiro_crew.remote_turn import is_turn  # its card heeds only its own chat's Trust
+
         # A slot-scoped ``trust`` grants auto-approval to ONE session only (the
         # target slot and any slot sharing its effective key). The pending-approval
         # sweep MUST honour that scope: sweeping every slot's pending prompt would
@@ -784,7 +786,7 @@ async def apply_approval_mode(
         # scope too: the person trusted the conductor that dispatched them.
         for _slot in state._slots.values():
             if (
-                scoped
+                (scoped or (mode == "trust" and is_turn(_slot.key)))
                 and effective_session_key(_slot) != _target_key
                 and _slot.key not in inherited_slots
             ):

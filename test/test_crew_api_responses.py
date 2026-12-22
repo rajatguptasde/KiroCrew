@@ -421,7 +421,12 @@ async def test_the_turn_runs_as_the_owners_on_a_slot_the_approval_routes_can_see
     (entered,) = client.turn.entered
     slot = entered["slot"]
     assert entered["message"] == "hello"
-    assert entered["kwargs"] == {"_directive_user_origin": True, "_message_is_typed": False}
+    assert entered["kwargs"] == {
+        "_directive_user_origin": True,
+        "_message_is_typed": False,
+        "_commands_off": False,
+        "_expansions_off": False,
+    }
     assert entered["initiator"] == "p_owner_budget"
     assert entered["listed"] is True
     assert slot.agent == MODEL

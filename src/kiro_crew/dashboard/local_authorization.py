@@ -100,13 +100,18 @@ PAUSED_BY_USER = "user"
 #: The ``pause.by`` of an installed App's grant while the App is turned off. Only
 #: turning the App on again resumes it (:mod:`local_authorization_installed`).
 PAUSED_BY_APP_OFF = "app_off"
-#: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last two.
+#: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last three.
 KIND_LOCAL = "local"
 KIND_INSTALLED = "installed"
 KIND_ENTRY = "entry"
+#: The owner's own credential for a program on another machine (``crew_api_owner_remote``).
+KIND_OWNER_REMOTE = "owner_remote"
 #: The record key, and the contract field, of the requests a minute the owner lowered a
 #: grant to; a grant recorded without it was never lowered.
 RATE_LIMIT = "rate_limit_per_minute"
+#: The record key, and the token claim, of how often the owner renewed a grant
+#: (``local_authorization_entry.renew``). A token made before a renewal is refused.
+RENEWALS = "renewals"
 #: The scopes that need no entitlement. Local authorization gives these and, only with
 #: their entitlement, those in :data:`ENTITLED_SCOPES`.
 SCOPES: tuple[str, ...] = (
@@ -226,12 +231,16 @@ _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
 # shortcut: one lock, so one gateway process owns the record. Take a file lock when a
 # second process serves these routes.
 _LOCK = threading.Lock()
-#: Per record path, the grants the last record this process encoded holds stopped:
-#: paused, revoked or dropped. Set in memory, under :data:`_LOCK`, as the write is made,
-#: so a check that must not read the file (``crew_api_unattended``, under a transport's
-#: write lock) still sees a stop this process wrote at once; one another process wrote
-#: is seen at the next file read.
-_STOPPED: dict[str, frozenset[str]] = {}
+#: Per record path, the grants that work in the last record this process read or wrote (the
+#: CLI writes it too); no entry before the first. A grant that is not in it is stopped: paused, revoked, run out or
+#: in the record no more. A new stop leaves it right before the file is replaced, under
+#: :data:`_LOCK` (:meth:`LocalAuthorization._write`), so a check that must not read the file
+#: (``crew_api_unattended``, under a transport's write lock) sees it at once; a write that
+#: fails puts it back. A grant that works again comes in only once the record is written.
+_WORKING: dict[str, frozenset[str]] = {}
+#: Per record path, how often each renewed grant was renewed (:data:`RENEWALS`). Set only
+#: from the record: a renewal that failed leaves the old tokens working.
+_RENEWED: dict[str, dict[str, int]] = {}
 
 
 class AuthError(Exception):
@@ -291,6 +300,11 @@ class InstalledGrantField(Exception):
     follow the App's own page."""
 
 
+class RemoteGrantField(Exception):
+    """The owner changed the Bots, entitlements or work folders of an ``owner_remote``
+    grant, which holds none: it reaches every Bot its scopes let it."""
+
+
 class RootsNotRequested(Exception):
     """The owner gave work folders the app did not ask for, or one twice."""
 
@@ -324,6 +338,11 @@ class LocalCredential:
     app: str = ""
     #: The requests a minute the owner lowered the grant to; ``None`` when not lowered.
     rate_limit_per_minute: int | None = None
+    #: The name the owner reads the grant by, and when the grant itself ends.
+    client_name: str = ""
+    expires_at: float = 0
+    #: How often the owner had renewed the grant when the token was made.
+    renewals: int = 0
 
     def allows(self, scope: str) -> bool:
         return scope in self.scopes
@@ -348,12 +367,16 @@ def _digest(secret: str) -> str:
 
 
 def _revoke(grant: dict[str, Any], now: float | None = None) -> None:
-    """Keep a refusal until expiry; given *now*, a non-local grant's ends with its last token."""
+    """Keep a refusal until expiry; given *now*, a non-local grant's ends with its last token.
+    An ``owner_remote`` one keeps its kind, for ``holds_owner_remote_record``."""
     expires_at = grant["expires_at"]
-    if _kind(grant) != KIND_LOCAL and now is not None:
+    kind = _kind(grant)
+    if kind != KIND_LOCAL and now is not None:
         expires_at = min(expires_at, now + ACCESS_TTL_SECS)
     grant.clear()
     grant.update(status="revoked", expires_at=expires_at)
+    if kind == KIND_OWNER_REMOTE:
+        grant["kind"] = kind
 
 
 def _app_off(grant: Mapping[str, Any]) -> bool:
@@ -410,8 +433,9 @@ def _effective_scopes(grant: Mapping[str, Any]) -> list[str]:
 
 
 def _kind(grant: Mapping[str, Any]) -> str:
-    # Only the gateway writes ``installed`` and ``entry``; any other record is local's.
-    return kind if (kind := grant.get("kind")) in (KIND_INSTALLED, KIND_ENTRY) else KIND_LOCAL
+    # Only the gateway writes the other kinds; any other record is local's.
+    kind = grant.get("kind")
+    return kind if kind in (KIND_INSTALLED, KIND_ENTRY, KIND_OWNER_REMOTE) else KIND_LOCAL
 
 
 def _live(grant: Any) -> TypeGuard[dict[str, Any]]:
@@ -434,9 +458,31 @@ def _kept_apart() -> tuple[str, str]:
     return str(config_dir()), os.path.join(str(workspace_root()), "apps")
 
 
+def _in_force(grants: dict[str, Any], now: float) -> tuple[frozenset[str], dict[str, int]]:
+    """What :data:`_WORKING` and :data:`_RENEWED` hold for a record of *grants*. A damaged
+    grant counts as stopped, and the others are read all the same."""
+    working: set[str] = set()
+    renewed: dict[str, int] = {}
+    for grant_id, grant in grants.items():
+        try:
+            if _works_now(grant, now) and grant["status"] == ACTIVE:
+                working.add(grant_id)
+            if grant.get(RENEWALS):
+                renewed[grant_id] = grant[RENEWALS]
+        except (AttributeError, KeyError, TypeError):
+            working.discard(grant_id)
+    return frozenset(working), renewed
+
+
 def _works_now(grant: Any, now: float) -> TypeGuard[dict[str, Any]]:
     """Whether *grant* is live (:func:`_live`) and neither it nor its refresh has run out."""
     return _live(grant) and min(grant["refresh_expires_at"], grant["expires_at"]) > now
+
+
+def _renewable(grant: Any) -> TypeGuard[dict[str, Any]]:
+    """Whether the owner may renew *grant*: their own remote credential, not revoked. Its
+    record is kept past its expiry, until they revoke it."""
+    return _live(grant) and grant.get("kind") == KIND_OWNER_REMOTE
 
 
 def _installed_bots(
@@ -706,6 +752,10 @@ class LocalAuthorization:
         self._instance_events = instance_events
         #: The grants the last :meth:`_encode` dropped as expired. :data:`_LOCK`.
         self._pruned: list[str] = []
+        #: What :data:`_WORKING` and :data:`_RENEWED` hold once the last :meth:`_encode` is
+        #: written. :data:`_LOCK`.
+        self._working: frozenset[str] = frozenset()
+        self._renewed: dict[str, int] = {}
         #: The grants a successful write dropped, whose streams are still to be
         #: removed (:meth:`_revocations`). :data:`_LOCK`.
         self._gone: list[str] = []
@@ -769,16 +819,21 @@ class LocalAuthorization:
             and isinstance(data.get("grants"), dict)
         ):
             raise ValueError("local authorization record is malformed")
+        path = str(self._path)
+        _WORKING[path], _RENEWED[path] = _in_force(data["grants"], self._clock())
         return data
 
     def _encode(self, state: dict[str, dict[str, dict[str, Any]]], now: float) -> str:
-        """The record to write, without what has expired. Raises when it would not fit."""
-        kept = {gid: g for gid, g in state["grants"].items() if g["expires_at"] > now}
+        """The record to write, without what has expired. Raises when it would not fit.
+
+        Which grants work in it is only kept here; :meth:`_write` publishes it, so an
+        audit row that fails in between stops nothing."""
+        kept = {
+            gid: g for gid, g in state["grants"].items() if g["expires_at"] > now or _renewable(g)
+        }
         self._pruned = [gid for gid in state["grants"] if gid not in kept]
         state["grants"] = kept
-        _STOPPED[str(self._path)] = frozenset(self._pruned) | {
-            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
-        }
+        self._working, self._renewed = _in_force(kept, now)
         state["requests"] = {
             rid: rec for rid, rec in state["requests"].items() if _kept(rec, state["grants"], now)
         }
@@ -796,7 +851,20 @@ class LocalAuthorization:
             platform_compat.restrict_dir_to_owner(self._path.parent)
         except OSError:
             pass
-        atomic_write(self._path, serialized, fsync=True)
+        path = str(self._path)
+        before = _WORKING.get(path)
+        # A new stop is seen from here on; what this write starts again, only after it.
+        _WORKING[path] = self._working if before is None else before & self._working
+        try:
+            atomic_write(self._path, serialized, fsync=True)
+        except BaseException:
+            if before is None:
+                del _WORKING[path]
+            else:
+                _WORKING[path] = before
+            raise
+        _WORKING[path] = self._working
+        _RENEWED[path] = self._renewed
         # Persist the replacement and the record directory's own entry before acknowledging.
         fsync_dir(self._path.parent)
         fsync_dir(self._path.parent.parent)
@@ -973,19 +1041,32 @@ class LocalAuthorization:
             rec = _pending_request(self._load()["requests"], request_id, now)
         return _request_for_owner(request_id, rec)
 
-    def grants(self) -> list[dict[str, Any]]:
+    def grants(self, *, renewable: bool = False) -> list[dict[str, Any]]:
         """The grants that work now, active or paused, oldest first, without a secret.
         A revoked grant keeps nothing to show, so it and an expired one are left out. So
         is one whose refresh has run out: it can mint no token again (the test
-        ``refresh`` applies)."""
+        ``refresh`` applies). *renewable* adds the expired ones the owner may renew."""
         now = self._clock()
         with _LOCK:
             grants = self._load()["grants"]
-        live = [(grant_id, grant) for grant_id, grant in grants.items() if _works_now(grant, now)]
+        live = [
+            (grant_id, grant)
+            for grant_id, grant in grants.items()
+            if _works_now(grant, now) or (renewable and _renewable(grant))
+        ]
         return [
             _grant_view(grant_id, grant)
             for grant_id, grant in sorted(live, key=lambda item: (item[1]["created_at"], item[0]))
         ]
+
+    def holds_owner_remote_record(self) -> bool:
+        """Whether the record holds an ``owner_remote`` grant in any status, one that has
+        ended included. Raises when the record or a grant in it cannot be read."""
+        with _LOCK:
+            grants = self._load()["grants"].values()
+        if not all(isinstance(grant, dict) for grant in grants):
+            raise ValueError("local authorization record is malformed")
+        return any(_kind(grant) == KIND_OWNER_REMOTE for grant in grants)
 
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         """The grant *grant_id* as :meth:`grants` lists it, or ``None`` when it does
@@ -1052,9 +1133,20 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
 
-    def stopped_in_memory(self, grant_id: str) -> bool:
-        """Whether the last record this process wrote holds grant *grant_id* stopped. No file."""
-        return grant_id in _STOPPED.get(str(self._path), frozenset())
+    def stopped_in_memory(self, grant_id: str, renewals: int | None = None) -> bool:
+        """Whether grant *grant_id* does not work in the last record this process read or wrote, or,
+        given a token's *renewals*, was renewed since that token. No file."""
+        path = str(self._path)
+        working = _WORKING.get(path)
+        return (working is not None and grant_id not in working) or (
+            renewals is not None and _RENEWED.get(path, {}).get(grant_id, 0) > renewals
+        )
+
+    def ends_at(self, grant_id: str) -> float:
+        """When grant *grant_id* runs out, as the record says now; ``0`` when it is paused or
+        does not work now. Raises what reading the record raises."""
+        grant = self._working_grant(grant_id)
+        return 0 if grant is None or grant["status"] != ACTIVE else float(grant["expires_at"])
 
     def works_now(self, grant_id: str) -> bool:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
@@ -1266,7 +1358,7 @@ class LocalAuthorization:
         with self._revocations() as revoked, _LOCK:
             state = self._load()
             grant = state["grants"].get(grant_id)
-            if grant is None or grant["expires_at"] <= now:
+            if grant is None or (grant["expires_at"] <= now and not _renewable(grant)):
                 return False
             if grant["status"] == "revoked":
                 return True
@@ -1345,10 +1437,11 @@ class LocalAuthorization:
             grant = state["grants"].get(grant_id)
             if not _works_now(grant, now):
                 return None
-            if grant.get("kind") == KIND_INSTALLED and (
-                bots is not None or entitlements is not None or workspace_roots is not None
-            ):
-                raise InstalledGrantField("an installed App's Bots follow the App's own page")
+            if bots is not None or entitlements is not None or workspace_roots is not None:
+                if grant.get("kind") == KIND_INSTALLED:
+                    raise InstalledGrantField("an installed App's Bots follow the App's own page")
+                if grant.get("kind") == KIND_OWNER_REMOTE:
+                    raise RemoteGrantField("an owner_remote grant holds no such list")
             held = list(grant.get("bots", {}).get("ids", ()))
             if bots is not None and not set(bots) <= set(held):
                 raise BotsNotHeld("bots may only drop Bots the grant holds")
@@ -1615,6 +1708,9 @@ class LocalAuthorization:
             "iat": int(now),
             "exp": int(now) + ACCESS_TTL_SECS,
             "jti": secrets.token_urlsafe(8),
+            RENEWALS: grant.get(RENEWALS, 0),
+            # Read by :meth:`signed_for_remote_owner` alone; who a token is comes from the record.
+            "kind": _kind(grant),
         }
         head = _b64url_encode(json.dumps({"alg": "HS256", "typ": TOKEN_TYP}).encode())
         body = _b64url_encode(json.dumps(claims, separators=(",", ":")).encode())
@@ -1687,6 +1783,12 @@ class LocalAuthorization:
             return None
         return claims
 
+    def signed_for_remote_owner(self, access_token: str) -> bool:
+        """Whether this gateway signed *access_token* for an ``owner_remote`` grant. It
+        admits nobody: the token may be expired or its grant revoked."""
+        claims = self._claims(access_token)
+        return claims is not None and claims.get("kind") == KIND_OWNER_REMOTE
+
     def verify(self, access_token: str) -> LocalCredential | None:
         """Who an access token speaks for, or ``None``: forged, expired, or its grant is
         revoked, expired or missing. Any failure to read the record refuses. A paused
@@ -1703,6 +1805,8 @@ class LocalAuthorization:
                 not _live(grant)
                 or grant["expires_at"] <= now
                 or grant["client_id"] != claims.get("client_id")
+                # A renewal ends every token made before it.
+                or grant.get(RENEWALS, 0) != claims.get(RENEWALS, 0)
             ):
                 return None
             # An installed App turned off, with the feature preview off, or reinstalled is
@@ -1725,6 +1829,9 @@ class LocalAuthorization:
                 app=str(grant.get("app", "")) if installed else "",
                 # Read with the grant on every request, so a lowered limit holds from the next.
                 rate_limit_per_minute=_rate_limit(grant),
+                client_name=str(grant.get("client_name", "")),
+                expires_at=float(grant["expires_at"]),
+                renewals=grant.get(RENEWALS, 0),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -1780,9 +1887,11 @@ __all__ = [
     "EntitlementsNotHeld",
     "EntitlementsNotRequested",
     "InstalledGrantField",
+    "RemoteGrantField",
     "KIND_ENTRY",
     "KIND_INSTALLED",
     "KIND_LOCAL",
+    "KIND_OWNER_REMOTE",
     "LocalAuthorization",
     "PAUSED_BY_APP_OFF",
     "PausedByAppOff",

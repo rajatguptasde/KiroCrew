@@ -96,6 +96,7 @@ from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
     _allocated_ports,
     _capture_adopted_owners,
     _claim_port,
+    _note_launched,
     _probe_adoption_health,
     _reserve_free_port,
     _SpawnOwnershipLost,
@@ -123,7 +124,9 @@ from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402
     _health_reconcile_lock,
     _lifecycle_generation,
     _lock,
+    _moving_backend,
     _processes,
+    _settles_backend,
     _spawn_publication_owner,
     app_backend_lifecycle_flock,
 )
@@ -527,6 +530,7 @@ def _deps_boot_path() -> Path:
     return Path(os.path.abspath(_deps_boot_module.__file__))
 
 
+@_settles_backend
 def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     """The spawn body, single-flighted by the STARTING placeholder set in
     :func:`start_app_backend`. Returns the real AppProcess on success or None on any
@@ -1377,6 +1381,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # Imported here, as the gateway's MCP backend start does, so this module binds no new name.
         from kiro_crew.deploy.engine import aws_spawn_command
 
+        _moving_backend()
         try:
             proc = popen_limited(
                 # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
@@ -1400,6 +1405,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                     else RLIMIT_PROFILE_TOOL
                 ),
             )
+            _note_launched(app_name, proc)
         except OSError:
             log_fh.close()
             raise
@@ -1676,14 +1682,21 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.backend_runtime.ports import (  # noqa: F401
         _PID_ANCESTRY_MAX_DEPTH,
+        _PID_CHAIN_MAX,
         _PORT_PROBE_TIMEOUT,
         _SPAWN_SURVIVAL_CHECKS,
         _SPAWN_SURVIVAL_INTERVAL,
         _find_free_port,
+        _forget_the_ended,
+        _job_members,
+        _launched,
+        _left_something,
         _listening_pids,
         _pid_is_self_or_descendant_of,
+        _pids_over,
         _port_is_listening,
         _spawn_owns_listener,
+        known_backend_owner,
         recorded_backend_port,
         spawned_backend_owner,
         spawned_backend_owns_pid,
@@ -1811,12 +1824,15 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.tracking import (  # noqa: F401
         _FACADE,
         _LIFECYCLE_STOP,
+        Callable,
         ContextVar,
         Iterator,
+        _in_motion,
         _restart_attempts,
         contextlib,
         dataclass,
         field,
+        functools,
         get_app_backend_port,
         get_app_process,
         health_reconcile_lock,

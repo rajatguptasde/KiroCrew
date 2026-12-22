@@ -990,6 +990,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_windows_process_tree_owned,
         windows_tree_cleanup_pending,
         windows_tree_job_member_pids,
+        windows_tree_keeps_job,
     )
     from kiro_crew.platform_lock_compat import (  # noqa: F401
         _LOCK_POLL_MAX_SECS,
