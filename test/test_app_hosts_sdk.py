@@ -350,6 +350,11 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "tag",
         "instance_id",
         "signin_skipped",
+        "sign_in",
+        "signed_in",
+        "awaiting_owner_signin",
+        "signin_waiting_since",
+        "pod_key_sent",
         "created_at",
         "expires_at",
         "removed_at",
@@ -372,7 +377,7 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
     assert host["removal"] == "delete" and host["attach"] is False
     [row] = rows
     assert row["operation"] == "hosts.launch" and row["outcome"] == "allowed"
-    assert row["resources"] == f"job={job.id} provider=aws_ec2 size=light"
+    assert row["resources"] == f"job={job.id} provider=aws_ec2 size=light sign_in=skip"
     assert PROFILE not in json.dumps(row)
 
 
@@ -452,6 +457,8 @@ def test_the_limits_come_from_the_owners_config(granted, rows, state, tmp_path) 
         "lifetime_hours": 2,
         "sizes": ["light", "light-x86"],
         "live": 0,
+        "has_saved_key": False,
+        "has_saved_pod_key": False,
         "max_attached_per_app": 3,
         "attached": 0,
         "max_pods_per_host": 3,
@@ -920,12 +927,24 @@ def test_providers_say_profile_is_an_aws_profile_on_every_lane(
     aws_profile = {"kind": "aws_profile"}
     answer = _run(_sdk(state).providers())
     # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``) and core's own
-    # attach lane comes last; this test is about ``profile``.
+    # attach lane comes last; this test is about ``profile`` and ``api_key_sign_in``.
     assert answer[-1]["id"] == "ssh_attach"
-    picked = ("id", "kind", "label", "profile")
+    picked = ("id", "kind", "label", "profile", "api_key_sign_in")
     assert [{k: row[k] for k in picked} for row in answer[:-1]] == [
-        {"id": "aws_ec2", "kind": "aws_ec2", "label": "EC2", "profile": aws_profile},
-        {"id": "other", "kind": "other", "label": "other", "profile": aws_profile},
+        {
+            "id": "aws_ec2",
+            "kind": "aws_ec2",
+            "label": "EC2",
+            "profile": aws_profile,
+            "api_key_sign_in": False,
+        },
+        {
+            "id": "other",
+            "kind": "other",
+            "label": "other",
+            "profile": aws_profile,
+            "api_key_sign_in": False,
+        },
     ]
 
 
@@ -934,7 +953,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     rows.clear()
     answer = _run(_sdk(state).overview())
     assert set(answer) == {"providers", "limits", "hosts"}
-    # The merged shapes: the lane row with its profile, and the pod limits.
+    # The merged shapes: the lane row with its profile and key flag, the pod limits and
+    # the saved-key flags.
     assert set(answer["providers"][0]) == {
         "id",
         "kind",
@@ -948,6 +968,7 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "attach",
         "removal",
         "profile",
+        "api_key_sign_in",
     }
     assert set(answer["limits"]) == {
         "max_live_per_app",
@@ -959,6 +980,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "max_pods_per_host",
         "max_bundle_bytes",
         "max_pod_phase_secs",
+        "has_saved_key",
+        "has_saved_pod_key",
     }
     assert answer["providers"] == _run(_sdk(state).providers())
     assert answer["limits"] == _run(_sdk(state).limits())

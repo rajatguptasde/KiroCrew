@@ -28,8 +28,10 @@ add and remove such a machine by itself. This seam gives an app that, and only t
   backoff (:func:`removal_backoff_secs`).
 * no credential. The device-code sign-in prompt, AWS's raw error text and the failure
   log never cross; the error line passes the app credential pass. A launch skips the
-  Kiro sign-in unless the app asks for it, and then the owner finishes it on the Remote
-  Crew card.
+  Kiro sign-in unless the app asks for it (``sign_in``, App Kit level 108). With
+  ``sign_in="device_code"`` the owner finishes it on the Remote Crew card; with
+  ``sign_in="api_key"`` the gateway hands the host this computer's saved Kiro API key
+  (``cloud/launch_api_key.py``). The app names the mode only: the key never reaches it.
 
 A lane whose row asks the operator to confirm a credential recipient
 (``confirm_before_launch``) is not offered: that confirmation is the owner's judgement.
@@ -64,6 +66,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Optional
 
 from kiro_crew.apps import flag_grant
+from kiro_crew.cloud import launch_api_key, pod_key_seam
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +105,10 @@ _LIMITS_UNREADABLE_TEXT = (
 )
 #: Refused: no host of this app has that id (another's, the owner's, or none).
 UNKNOWN_HOST = "unknown_host"
+#: Refused: ``sign_in="api_key"`` and this computer has no Kiro API key saved.
+NO_SAVED_KEY = launch_api_key.NO_SAVED_KEY
+#: Refused: ``sign_in="api_key"`` on a lane that cannot hand a key to its host.
+API_KEY_SIGN_IN_UNSUPPORTED = launch_api_key.UNSUPPORTED
 #: Refused: the lane's hosts are attached by the owner, not launched.
 ATTACH_ONLY = "attach_only"
 #: Failed: the launcher or the cloud call did not complete.
@@ -453,6 +460,7 @@ def host_view(job: Any) -> dict[str, Any]:
     ``removal`` is ``"detach"`` for an attached host and ``"delete"`` for a launch, and
     ``attach`` is ``False`` for a launch, else :func:`_attach_view`.
     """
+    from kiro_crew.cloud import launch_job as lj
     from kiro_crew.cloud.attach_engine import is_attached
 
     attached = is_attached(job)
@@ -474,6 +482,15 @@ def host_view(job: Any) -> dict[str, Any]:
         "tag": job.tag,
         "instance_id": job.instance_id,
         "signin_skipped": job.signin_skipped,
+        "sign_in": "skip" if job.signin_skipped else job.signin_mode,
+        # Whether the host is signed in to Kiro, whichever way; never a credential.
+        "signed_in": bool(job.signin_detected),
+        # The launch waits for the owner to approve a device code on their own session.
+        "awaiting_owner_signin": job.status == lj.AWAITING_SIGNIN,
+        "signin_waiting_since": _waiting_since(job),
+        # The host saved the pods' key that went along and set ``pods.sign_in: api_key``.
+        # Not that a pod is signed in: one built from older code can still boot signed out.
+        "pod_key_sent": bool(job.pod_key_sent),
         "created_at": job.created_at,
         "expires_at": job.expires_at,
         "removed_at": job.removed_at,
@@ -493,6 +510,15 @@ def host_view(job: Any) -> dict[str, Any]:
         "removal": "detach" if attached else "delete",
         "attach": _attach_view(job) if attached else False,
     }
+
+
+def _waiting_since(job: Any) -> float:
+    """When the device code now waiting for the owner was shown; 0 when none waits."""
+    from kiro_crew.cloud import launch_job as lj
+
+    if job.status != lj.AWAITING_SIGNIN or job.signin is None:
+        return 0.0
+    return float(job.signin.shown_at or 0.0)
 
 
 def _attach_view(job: Any) -> dict[str, Any]:
@@ -613,6 +639,20 @@ def provider_view(row: Any) -> dict[str, Any]:
     }
 
 
+def _lanes_taking_api_key(http_app: Any, rows: Sequence[Any]) -> set[str]:
+    """The ids of *rows* whose launch takes ``sign_in="api_key"``. Blocking.
+
+    No gateway state means no launcher, so no lane takes it.
+    """
+    from kiro_crew.dashboard.cloud_launch_start import lane_takes_api_key
+
+    getter = getattr(http_app, "get", None)
+    state = getter("state") if callable(getter) else None
+    if state is None:
+        return set()
+    return {r.id for r in rows if lane_takes_api_key(state, r.id)}
+
+
 class AppHostsSDK:
     """``ctx.hosts`` for one app: its own remote hosts, inside the owner's limits."""
 
@@ -676,9 +716,15 @@ class AppHostsSDK:
     async def _providers(self) -> builtins.list[dict[str, Any]]:
         rows = await asyncio.to_thread(offered_lanes)
         cfg = await asyncio.to_thread(_limits)
+        takes_key = await asyncio.to_thread(_lanes_taking_api_key, self._http_app, rows)
         # Limits that cannot be read offer no size, as ``limits()`` says.
         sizes = builtins.list(cfg.sizes) if cfg is not None else []
-        return [{**lane_row(r, sizes), "profile": provider_view(r)["profile"]} for r in rows]
+        views = [{**lane_row(r, sizes), "profile": provider_view(r)["profile"]} for r in rows]
+        for view in views:
+            # Whether launch(..., sign_in="api_key") passes the lane's own check
+            # (``cloud_launch_start.lane_takes_api_key``).
+            view["api_key_sign_in"] = view["id"] in takes_key
+        return views
 
     async def _limits(self, jobs: Sequence[Any]) -> dict[str, Any]:
         from kiro_crew.apps.host_pods_sdk import MAX_POD_PHASE_SECS, MAX_PODS_PER_HOST
@@ -697,6 +743,10 @@ class AppHostsSDK:
             "max_pods_per_host": MAX_PODS_PER_HOST,
             "max_bundle_bytes": MAX_BUNDLE_BYTES,
             "max_pod_phase_secs": MAX_POD_PHASE_SECS,
+            # Presence only, by the launch's own check: never the key, its path or length.
+            "has_saved_key": await asyncio.to_thread(launch_api_key.has_saved_key),
+            # The api_key hand-over also carries the key saved for pods (presence only).
+            "has_saved_pod_key": await asyncio.to_thread(pod_key_seam.has_pod_key_to_send),
         }
 
     async def _hosts(self, jobs: Sequence[Any]) -> builtins.list[dict[str, Any]]:
@@ -705,7 +755,8 @@ class AppHostsSDK:
 
     async def providers(self) -> builtins.list[dict[str, Any]]:
         """The lanes this app may launch on, each as :func:`lane_row` shows it, with its
-        ``profile`` (:func:`provider_view`)."""
+        ``profile`` (:func:`provider_view`) and ``api_key_sign_in``: whether
+        ``launch(..., sign_in="api_key")`` passes that lane's check."""
         row = _Row(_OP_PROVIDERS)
         try:
             await self._granted(row)
@@ -845,6 +896,7 @@ class AppHostsSDK:
         label: str = "",
         ttl_hours: Optional[float] = None,
         skip_signin: bool = True,
+        sign_in: Optional[str] = None,
     ) -> dict[str, Any]:
         """Start a host on *provider_id* and return it as :meth:`status` shows it.
 
@@ -855,7 +907,10 @@ class AppHostsSDK:
         *ttl_hours* is the host's lifetime, at most ``app_hosts.lifetime_hours`` (the
         default). The launch runs in the background: poll :meth:`status`. With
         *skip_signin* False the host waits for the owner to sign it in on the Remote Crew
-        card, and the code is never shown here.
+        card, and the code is never shown here. *sign_in* (level 108), when given,
+        decides instead of *skip_signin*: ``"skip"``, ``"device_code"`` (as
+        ``skip_signin=False``) or ``"api_key"``, which signs the host in with this
+        computer's saved Kiro API key (refused ``no_saved_key`` without one).
         Raises :class:`AppHostRefused` with nothing started.
         """
         row = _Row(_OP_LAUNCH, "provider=<invalid>")
@@ -869,6 +924,10 @@ class AppHostsSDK:
             text = _label(label, row)
             if not isinstance(skip_signin, bool):
                 raise _refuse(row, INVALID_ARGUMENT, "skip_signin is not true or false")
+            try:
+                skip, mode = launch_api_key.sign_in_choice(sign_in, skip_signin)
+            except ValueError as exc:
+                raise _refuse(row, INVALID_ARGUMENT, str(exc)) from None
             await self._granted(row)
             state = self._state(row)
             # A removal the lane already finished frees its slot before the count.
@@ -892,14 +951,15 @@ class AppHostsSDK:
             )
             if not wanted_profile:
                 hidden = name
+            chosen = launch_api_key.SIGN_IN_SKIP if skip else mode
 
             def _allowed(started: Any) -> None:
-                row.resources = f"job={started.id} provider={lane} size={size}"
+                row.resources = f"job={started.id} provider={lane} size={size} sign_in={chosen}"
                 row.outcome = "allowed"
 
             job = await self._to_the_end(
                 self._start(
-                    state, row, provisioner, name, resolved_region, size, text, hours, skip_signin
+                    state, row, provisioner, name, resolved_region, size, text, hours, skip, mode
                 ),
                 row,
                 _allowed,
@@ -927,6 +987,7 @@ class AppHostsSDK:
         label: str,
         hours: float,
         skip_signin: bool,
+        signin_mode: str,
     ) -> Any:
         from kiro_crew.dashboard.cloud_launch_start import LaunchRefused, start_launch
 
@@ -967,6 +1028,7 @@ class AppHostsSDK:
                 region=region,
                 size_key=size,
                 skip_signin=skip_signin,
+                signin_mode=signin_mode,
                 launched_by=app,
                 expires_at=time.time() + hours * 3600.0,
                 label=label,

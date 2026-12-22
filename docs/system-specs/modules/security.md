@@ -941,6 +941,18 @@ attached for one app cannot check or detach another app's host (`not_this_app`),
 gateway cannot tell that page from the owner's Settings, so this is a guardrail recorded
 in the audit row, not a boundary between apps.
 
+A launch, the owner's or an app's, can sign the new host in with the `KIRO_API_KEY` this
+computer saved (`sign_in: "api_key"`, [cloud](cloud.md#sign-in-with-this-computers-kiro-api-key)).
+The launch worker in the gateway reads it from the data home's `.env`, which the sandbox
+masks, so an agent's own shell never holds it, and an app only names the mode. It travels
+sealed, together with the key saved for pods when pods sign in with a key: the host makes
+a one-time X25519 key pair and the payload is sealed to its public half, because `ssm send-command` keeps its parameters and output in AWS's command history and an
+`ssm start-session` is logged by AWS whenever the account turns Session Manager logging
+on. AWS keeps a public key and a payload it cannot open; the host deletes the private key
+before it opens the payload. The key is in no argv, job file, log line, audit row, answer
+or exception text, and `cloud/api_key_handoff.hand_over` calls `assert_human_action` like
+the stack create. No leaf changes disposition: the receive key lives under `run/`.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical

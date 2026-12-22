@@ -101,10 +101,13 @@ claim that a hostile in-process agent is fully contained.
 | `source.py` | Detect and package an editable local checkout (`git archive`, tarfile fallback) and upload it to a per-account S3 bucket; packaged installs instead use the template's public-repo clone fallback, pinned to this build's release tag by `ec2.resolve_public_ref` (see Provisioning shape and source). The secret-excluding filter is shared by both packaging paths. Also **`ensure_instance_boundary`** — creates the shared, immutable `kirocrew-ec2-boundary` managed policy once (create-if-not-exists, never re-versioned) and returns its ARN; `delete_instance_boundary` for admin cleanup. **`ensure_crew_boundary`** and **`ensure_crew_exec_boundary`** do the same for the two Fargate ceilings (`kirocrew-crew-boundary`, `kirocrew-crew-exec-boundary`), and all three route through one `_ensure_boundary` sequence whose ORDER is the security property: an existing policy is verified against the expected content-fixed document BEFORE it is reused, and a lost create race is verified on the way back, so a permissive policy seeded at either name is refused rather than trusted to cap nothing. |
 | `config.py` | Persisted profile / region / tag **plus the optional `fargate` and `microvm` blocks** (**never credentials**); `load()` tolerates a hand-edited/corrupt `cloud.json` -- bad JSON *or* a non-object shape falls back to defaults rather than crashing every cloud command. The `fargate` and `microvm` fields hold each block **exactly as read**, and `fargate_config()` / `microvm_config()` are what judge them (see "The MicroVM lane" below for the second). **This module has no writer:** no `save()`, no `apply_update()`, no lock. `profile` / `region` / `last_tag` are still READ here so an install whose pointer predates `launch_state.py` keeps resuming, and `launch_state.py` is where those three are written now. See "The Fargate lane's configuration home" and "Where launch state lives" below. |
 | `launch_state.py` | The product-owned launch record (`cloud_launch_state.json`): the profile, region and tag a LAUNCH decided. One writer, three fields, frozen dataclass, whole-record `atomic_write`. `load()` falls back to the legacy fields in `cloud.json` when the record holds none, read-only, so `cloud launch` works on an install that predates it. `clear_tag(expect)` clears only while the pointer still names the stack `destroy` deleted. See "Where launch state lives" below. |
-| `launch_job.py` | The dashboard's non-interactive launch (a failed record an app's `ctx.hosts` still reads is kept by `create`; see [Hosts an app launches](#hosts-an-app-launches)), run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. A gateway restart takes the launch worker with it. On the first launch-job request after it (the other launch-job requests wait for it), each of `LaunchJobStore.interrupted_launches` (unowned, unfinished, provision step past pending, crew not connected) is resumed on a new worker when its lane's engine has `resume_provision`: `run_launch` skips a preflight or provision step the job finished, calls `resume_provision` instead of `provision` for a provision step it left running, so no second stack is created, and runs the sign-in step again. A cancel or a sign-in skip the dashboard accepted is written to the job file (`LaunchJobStore.keep_request`, kept by every later save) before the route answers, so a resumed launch acts on it first: it rolls a cancelled launch's stack back, and skips a sign-in that had not yet ended (when a code was already showing, it cannot stop that login and the step says so). `reap_orphans` then handles every other orphan. A failed launch that left nothing (`LaunchJob.left_nothing`: no instance, never registered, provisioning never started or its rollback confirmed, `rolled_back`) is deleted by the next `LaunchJobStore.create` on the same lane (best effort); any other failed record stays, because a crew row is read as a cloud crew only through it.  `LaunchJob.launched_by`, `label`, `expires_at` and `removed_at` record a host an app launched through `ctx.hosts` (see [Hosts an app launches](#hosts-an-app-launches)); a job file without them loads as the owner's. `LaunchJob.app_pods` names the pods the app started on that host and `LaunchJob.app_pod_tips` the commits bundles carried there, newest last ([Pods on an app's host](#pods-on-an-apps-host)); a job file without them has none. The launch, cancel and destroy bodies the routes and `ctx.hosts` share are in `dashboard/cloud_launch_start.py`.No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
+| `launch_job.py` | The dashboard's non-interactive launch (a failed record an app's `ctx.hosts` still reads is kept by `create`; see [Hosts an app launches](#hosts-an-app-launches)), run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. A gateway restart takes the launch worker with it. On the first launch-job request after it (the other launch-job requests wait for it), each of `LaunchJobStore.interrupted_launches` (unowned, unfinished, provision step past pending, crew not connected) is resumed on a new worker when its lane's engine has `resume_provision`: `run_launch` skips a preflight or provision step the job finished, calls `resume_provision` instead of `provision` for a provision step it left running, so no second stack is created, and runs the sign-in step again. A cancel or a sign-in skip the dashboard accepted is written to the job file (`LaunchJobStore.keep_request`, kept by every later save) before the route answers, so a resumed launch acts on it first: it rolls a cancelled launch's stack back, and skips a sign-in that had not yet ended (when a code was already showing, it cannot stop that login and the step says so). `reap_orphans` then handles every other orphan. A failed launch that left nothing (`LaunchJob.left_nothing`: no instance, never registered, provisioning never started or its rollback confirmed, `rolled_back`) is deleted by the next `LaunchJobStore.create` on the same lane (best effort); any other failed record stays, because a crew row is read as a cloud crew only through it.  `LaunchJob.launched_by`, `label`, `expires_at` and `removed_at` record a host an app launched through `ctx.hosts` (see [Hosts an app launches](#hosts-an-app-launches)); a job file without them loads as the owner's. `LaunchJob.app_pods` names the pods the app started on that host and `LaunchJob.app_pod_tips` the commits bundles carried there, newest last ([Pods on an app's host](#pods-on-an-apps-host)); a job file without them has none. The launch, cancel and destroy bodies the routes and `ctx.hosts` share are in `dashboard/cloud_launch_start.py`. `LaunchJob.signin_mode` picks the sign-in step's mode (see [Sign-in with this computer's Kiro API key](#sign-in-with-this-computers-kiro-api-key)). No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
 | `launch_job_model.py` | The launch job's state model, split out of `launch_job.py`, which imports every name and stays the path callers and tests use: the status and step-state constants, `SigninPrompt`, `LaunchStep`, `default_steps`, `LaunchJob` with `to_dict` / `from_dict`, `UNREADABLE_TARGET_ERROR`, and the readers that keep each stored field to its shape (a field a job file lacks or holds in the wrong shape reads as its default) |
+| `launch_signin_skip.py` | The sign-in step's skip, split out of `launch_job.py`, which imports every name and stays the path callers and tests use: `SigninSkip` (a skip request accepted only until the worker ends the sign-in step), the wait that ends on a cancel or a skip, the handle of a sign-in that never started, and the skip's step details (`SIGNIN_SKIPPED_DETAIL`, `SKIP_ABORT_UNCONFIRMED_DETAIL`, `ABORT_UNCONFIRMED_NOTE`) |
 | `launch_failure_log.py` | `failure_log_text`: the end of what a machine printed before a launch that did not start removed it, as `run_launch` keeps it on the job from the `failure_log` attribute of the exception a failed provision step raised. `scrub_home` also scrubs the job's error line and step detail. Credentials go through `redact_via_context`, the user name in a home path becomes `~`, and only the last 60 lines of at most 400 characters (marker included) are kept; redaction that cannot run withholds the text. |
 | `launch_engine.py` | `RealLaunchEngine`, the EC2 `LaunchEngine` the launch job drives. It adds no AWS logic of its own beyond reading `ec2.list_stack_events` for the provision step's sub-step (below): preflight is `iam.reachability_check`, provision is `ec2.deploy`, resume_provision is `ec2.describe` plus `ec2.wait_for_create` while the stack is `CREATE_IN_PROGRESS` (it never creates a stack, and raises unless the stack is complete with an instance, so the failed provision's rollback runs). While `ec2.deploy` waits, a watch reads the launch's `cancelled` callback every second; once it answers True it ends the processes under the deploy, leaf first and each pinned to its start identity (`platform_compat.terminate_pids_pinned`), and then the deploy's own `Popen` (the sandbox launcher forks the CLI, and that child holds the output pipes), so the deploy fails at once and the launch's rollback deletes a stack AWS is still creating instead of waiting for it to finish. The watch keeps running until the provision returns, so it also ends a later deploy launch (`run_aws` running a launch a config save refused once more). Sign-in is `login.*` (wrapped as a `SigninHandle`), and register is `connect.register_instance`, the same calls the CLI wizard makes. |
+| `launch_api_key.py` | The sign-in step's `api_key` mode: the mode names (`SIGNIN_MODES`, `sign_in_choice` for a request's `sign_in`), the read of this computer's saved `KIRO_API_KEY` from the data home's `.env`, the `no_saved_key` / `api_key_sign_in_unsupported` refusals, and `ApiKeySignin`, the step's handle, which calls the engine's `sign_in_with_api_key` and records the step. See [Sign-in with this computer's Kiro API key](#sign-in-with-this-computers-kiro-api-key). |
+| `api_key_handoff.py` / `api_key_seal.py` | The sealed key hand-over over `ssm send-command`: the host's `kirocrew kas login --api-key-receive` prints a one-time X25519 public key, the key is sealed to it (HKDF-SHA256, AES-256-GCM), and `--api-key-sealed` opens and saves it on the host. AWS keeps only the public key, the payload and two fixed lines. |
 | `sizes.py` | arm64/Graviton (and x86_64) size tiers. The default is the Development tier (`DEFAULT_TIER_KEY = "balanced"`, `m7g.2xlarge`); `t4g.xlarge` is the 16 GB Light floor, not the default. Each tier's `approx_usd_per_hr` is the `PRICE_REGION` (`us-east-1`) on-demand rate, display only. The CLI prints it hourly and for a 30-day month with `price_basis(region)`, which in any other Region says it is the us-east-1 rate and that other Regions may differ; the dashboard size cards (`remoteCrewPanelModel.ts`) show the same figures and the `--size` key (a code constant, `SIZE_FLAG`, rendered in `<code>`), with the same note above them for another Region, and above them in every Region a note that a stopped crew still bills for its disk, and for any setup file kept in S3, until it is deleted (`stop()` pauses only compute). `test_cloud_sizes_ui_parity.py` pins the cards' shapes, prices and `PRICE_REGION` to this file. |
 | `fargate/` | A crew's Fargate task definition and `RunTask` request produced as **data**, by pure functions that call nothing. `identity.py` recovers which crew an ARN belongs to and refuses a document naming more than one; `taskdef.py` holds the revision key and the `RegisterTaskDefinition` document; `runtask.py` holds the launch request and the closed set of overrides it may carry. See "Fargate task definitions as data" below. |
 | `fargate_engine.py` | The `LaunchEngine` for Fargate, reachable through `engine_for("aws_fargate")` when -- and only when -- `cloud.json` carries a complete `fargate` block (see the `config.py` row and "The Fargate lane's configuration home" below). The lane is registered by `DefaultRemoteProvisionerProvider`, which appends the descriptor to `provisioners()` on the same condition; an absent or incomplete block leaves the lane unregistered rather than registered and refusing, and `engine_for` then raises the same `KeyError` an unknown id raises. Registration makes the lane reachable through the API and does **not** put a row in the Set-up picker: `kind` names a frontend form and no renderer claims this kind yet, so the dashboard skips it. Its teardown decides ownership from a task's tags: the `kirocrew:managed` marker is checked as a boolean gate **before** the identifier, so a task whose marker holds anything other than `true` is `UNMARKED` and is never stopped, and identity is then read under the imported `LAUNCH_TAG_KEY`. A running task this launch started but whose launch tag is absent or names another launch is `MISLABELLED`; both it and a running `UNMARKED` task carrying this launch's `startedBy` are REFUSED rather than deleted, and the plan returns `confirmed=False` naming the ARNs, because deleting on a `startedBy` match alone is a guess and reporting `True` would tell the operator their billing stopped when a task may still be running. Neither the marker's key nor its value nor the launch-tag key is spelled here; all three are imported from the modules that own them. |
@@ -1599,10 +1602,103 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   removes nothing until it starts again.
 * **Lanes.** A lane that asks the owner to confirm a credential recipient, and
   `kiro_managed_env` (which deletes through its own route), are not offered to apps.
-* **Sign-in.** An app launch skips the Kiro sign-in by default. With the sign-in on, the
-  owner finishes it on the Remote Crew card; the code never reaches the app. A sign-in
-  with this computer's saved Kiro API key is not offered: the launcher's remote scripts go
-  over `ssm send-command`, whose parameters AWS keeps in the account's command history.
+* **Sign-in.** An app launch skips the Kiro sign-in by default. With
+  `sign_in="device_code"` the owner finishes it on the Remote Crew card; the code never
+  reaches the app. With `sign_in="api_key"` the host signs in with this computer's saved
+  Kiro API key ([Sign-in with this computer's Kiro API key](#sign-in-with-this-computers-kiro-api-key));
+  the app names the mode only, and the key never crosses the seam.
+
+## Sign-in with this computer's Kiro API key
+
+A launch can end with the new host signed in with the `KIRO_API_KEY` this computer saved
+in its data home's `.env` (Settings > Kiro account), with no device code. Decision:
+[2026-12-20](../../decisions/2026-12-20-a-new-host-signs-in-with-this-computers-saved-kiro-api-key.md).
+
+* **Choosing it.** `POST /api/cloud/launch` takes `sign_in`: `device_code`, `api_key` or
+  `skip`; absent, `skip_signin` decides as before, and the two disagreeing is a 400
+  `invalid_body`. `api_key` with a non-default `login_target` is a 400
+  `invalid_login_target`: a key signs in as its own account. `ctx.hosts.launch` takes the
+  same `sign_in`. The job records the mode as `LaunchJob.signin_mode` (`device_code` or
+  `api_key`; a job file without it, or with an unknown value, is `device_code`); skipping
+  stays `signin_skipped`.
+* **Refused before a job exists** (`dashboard/cloud_launch_start.start_launch`, shared by
+  the route and the seam): `no_saved_key` (409) when the `.env` holds no `KIRO_API_KEY`
+  that `kas_api_key.key_problem` accepts, and `api_key_sign_in_unsupported` (400) when
+  the lane's engine has no `sign_in_with_api_key`. Only the built-in EC2 engine has one.
+  `ctx.hosts` publishes both answers from the same checks: each `providers()` row's
+  `api_key_sign_in` is `cloud_launch_start.lane_takes_api_key` (the launch's engine
+  resolve and `launch_api_key.engine_takes_api_key`), and `limits()`'s `has_saved_key` is
+  `launch_api_key.has_saved_key`, a presence boolean only.
+* **Telling the outcome apart.** A launch whose hand-over failed reads `status: done`,
+  `sign_in: "api_key"`, `signin_skipped: false` and its `signin` step `failed`; a skipped
+  one reads `sign_in: "skip"`, `signin_skipped: true` and the step `skipped`. A caller
+  needs no `error` text to tell them apart. The host view's `signed_in` is the job's
+  `signin_detected`: whether the host is signed in, whichever way.
+* **The pod key goes along** (`cloud/pod_key_seam.py`). When `pods.sign_in` is
+  `api_key` and a key the Settings form accepts is saved as `POD_KIRO_API_KEY` in this
+  computer's `.env`, the `api_key` hand-over seals `{"kiro_api_key", "pod_key",
+  "pod_mode"}` (JSON) instead of the bare key, and the host's `--api-key-sealed` saves
+  the engine key first, then the pod key and `pods.sign_in` as its own
+  `POST /api/pods/sign-in` would (`.env` at 0600 under its lock, the mode put back when
+  the `.env` write fails, one `pods.sign_in.save` row naming `cloud_launch`). A key the
+  form accepts holds no `"`, so the two forms cannot be confused. The host prints
+  `__KIROCREW_POD_KEY_SAVED__` once it saved it; a host without the pod sign-in, or one
+  that refused, still keeps the engine key. The job records `pod_key_sent` and the
+  host view shows it: the host saved the pod key and set its `pods.sign_in` to
+  `api_key`. It does not say a pod is signed in: a pod built from older code than the
+  host's can still boot signed out. `ctx.hosts.limits()`'s `has_saved_pod_key` is
+  `pod_key_seam.has_pod_key_to_send`, the check the hand-over makes. The pod key is
+  read from `.env` and never put in this gateway's environment. Every read and write of
+  the pod sign-in goes through `pod_key_seam._pod_sign_in`.
+* **The owner's device code for an app's host.** `ctx.hosts.launch(...,
+  sign_in="device_code")` parks the launch at `awaiting_signin`. The host view then reads
+  `awaiting_owner_signin: true` and `signin_waiting_since` (when the code was shown,
+  `SigninPrompt.shown_at`); it never carries the code. The code is read only by the
+  owner's own session, from the routes the Remote Crew card uses: `POST
+  /api/cloud/launch/{id}/signin` (the prompt, or a re-probe of the box once the wait has
+  ended), `POST /api/cloud/launch/{id}/signin/restart` (a new code) and `POST
+  /api/cloud/launch/{id}/signin/skip`. They act on an app's job as on the owner's, and
+  `_guard` refuses an app token. The wait is `login.SIGNIN_WAIT_SECONDS` (150 s); then
+  the step reads `skipped` with `signin_skipped: false`, the job ends `done` with the
+  code kept, and the one-launch lock is free. A restart holds it again for one more
+  wait. A gateway restart mid-wait resumes the step with a new code, or `reap_orphans`
+  ends the job, so no wait outlives its budget.
+* **The step.** In `api_key` mode the sign-in step runs `launch_api_key.ApiKeySignin`: the
+  launch worker reads the key from the `.env` and calls
+  `engine.sign_in_with_api_key(instance_id, profile, region, api_key)`. No device code is
+  started, so a cancel or a skip has nothing to stop. Done: step `done`,
+  `signin_detected` true. Not done (no key at run time, an old host, a refusal on the
+  host, an SSM failure): step `failed` with a fixed sentence, and the launch still
+  registers the crew and ends `done` with that sentence on `job.error`, as a missing
+  registry row does. The card's own sign-in still works then.
+* **The channel** (`cloud/api_key_handoff.py`, `cloud/api_key_seal.py`). The launcher's
+  only way into an unregistered host is `ssm send-command`, and AWS keeps its parameters
+  and its output in the account's command history. An `ssm start-session` does not help:
+  an account can turn on Session Manager logging (S3, CloudWatch or disk) at any time, and
+  AWS then stores what the session's terminal reads and prints. So the key is sealed to
+  a key pair the host makes: `kirocrew kas login --api-key-receive` on the host writes an
+  X25519 private key to `<data home>/run/kas-api-key-receive.key` (0600) and prints only
+  the public key; the gateway seals the key to it in memory (ephemeral X25519,
+  HKDF-SHA256 with both public keys in its `info`, AES-256-GCM); and
+  `printf '%s\n' <payload> | kirocrew kas login --api-key-sealed` on the host deletes the
+  private key, opens the payload and saves the key as `POST /api/kas-login/api-key` does
+  (`.env` at 0600, `agent.kas_bundle`, `agent.acp_backend=kas`,
+  `agent.kas_api_key_sign_in`). AWS keeps a public key, a payload nothing it holds can
+  open, and two fixed lines. A payload replayed later finds no private key. A host whose
+  `kirocrew` predates the flags answers argparse's exit 2, and the step says the host is
+  too old.
+* **Where the key is.** Only in the launch worker's memory, as one argument. Never in an
+  argv (the `aws` argv carries the payload), a job file, a log line (failures log their
+  exception type only), an audit row, an HTTP answer or an exception text; the host's own
+  refusal is quoted on the step with the key taken out.
+* **Agents.** `hand_over` starts with `aws.assert_human_action`, as `ec2.deploy` does, and
+  `run_aws` refuses `ssm send-command` from an agent session. A launch an agent's tool call
+  starts through `ctx.hosts` runs in the gateway, which carries no agent marker, so it
+  passes, bounded by the app's grant and the owner's limits; the agent never holds the
+  key, and the sandbox masks `.env` from its own shell.
+* **The box build.** The host must run a Kiro Crew that has the two flags. The EC2 lane
+  installs the local checkout the gateway runs from (`cloud/source.py`), so a gateway
+  run from a checkout that has them gives the host them.
 
 ### Pods on an app's host
 

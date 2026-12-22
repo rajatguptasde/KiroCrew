@@ -811,6 +811,7 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
         "attach": False,
         "removal": "delete",
         "profile": {"kind": "aws_profile"},
+        "api_key_sign_in": True,
     }
     assert attach["attach"] and attach["removal"] == "detach" and attach["sizes"] == []
     job.provider_id = "aws_fargate"
