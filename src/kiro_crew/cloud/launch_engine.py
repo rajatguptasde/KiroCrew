@@ -291,6 +291,55 @@ class RealLaunchEngine:
         on_network_fallback: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[str], None]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
+    ) -> str:
+        """Create the stack for a fresh *tag* and return its instance id.
+
+        Until ``ec2.deploy``'s lookup has found no stack with the name, the tag may be
+        another launch's: a failure before then (in this setup, a check, the lookup, or a
+        name already in use) is marked ``tag_unverified`` and ``created_nothing``, so
+        ``run_launch`` deletes nothing by it. *on_tag_checked* is called once the name is
+        checked free, before any create, so ``run_launch`` can write that down.
+        """
+        checked: list[bool] = []
+
+        def _checked() -> None:
+            checked.append(True)
+            if on_tag_checked is not None:
+                on_tag_checked()
+
+        try:
+            return self._create(
+                tag=tag,
+                size_key=size_key,
+                profile=profile,
+                region=region,
+                subnet_id=subnet_id,
+                instance_type=instance_type,
+                on_network_fallback=on_network_fallback,
+                on_progress=on_progress,
+                cancelled=cancelled,
+                on_tag_checked=_checked,
+            )
+        except Exception as exc:
+            if not checked:
+                setattr(exc, "tag_unverified", True)
+                raise ec2._created_nothing(exc)
+            raise
+
+    def _create(
+        self,
+        *,
+        tag: str,
+        size_key: str,
+        profile: str,
+        region: str,
+        subnet_id: str = "",
+        instance_type: str = "",
+        on_network_fallback: Optional[Callable[[str], None]] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+        cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
     ) -> str:
         # A custom type is checked against the Region's offerings again here: the
         # job may have waited, and its architecture picks the AMI.
@@ -319,6 +368,10 @@ class RealLaunchEngine:
                 on_network_fallback=on_network_fallback,
                 cancelled=cancelled,
                 proc_sink=sink,
+                # ``run_launch`` drew this tag for this launch: a stack with the name
+                # is someone else's, and updating it would hand it to this job.
+                create_only=True,
+                on_tag_checked=on_tag_checked,
             )
         finally:
             if unwatch is not None:
