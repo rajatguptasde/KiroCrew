@@ -351,6 +351,11 @@ def _queue_recovery(
     # its message or a continuation) is the same Regenerate's next attempt: it
     # settles the previous reply, not this turn.
     carry_regenerate_target(slot, _recovery_qid)
+    # A credit cap drops the capped turn's own retries, never those of a message
+    # someone else sent to its session.
+    from kiro_crew.dashboard import turn_credit_cap
+
+    turn_credit_cap.note_retry(slot, _recovery_qid, getattr(turn, "_queued_entries", ()))
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents

@@ -10798,6 +10798,9 @@
         "kas_route_relay": "エージェントは kiro-cli 経由で動いています。",
         "kas_route_bundle": "エージェントは {{productName}} 独自のエンジンで動いています。",
         "kas_route_lead": "{{route}}{{message}}",
+        "credit_cap_monitor_wake": "リクエストがクレジット上限に達したため、監視による起動は実行されませんでした。",
+        "credit_cap_resource_wake": "リクエストがクレジット上限に達したため、リソースの更新でエージェントは起動しませんでした。",
+        "credit_cap_subagent_health": "リクエストがクレジット上限に達したため、サブエージェントの状態通知は実行されませんでした。",
         "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。",
         "terminal_output_not_queued_full": "エージェントに必要なら、コマンドの出力をメッセージに貼り付けてください。",
         "terminal_output_not_queued_secret": "エージェントに必要なら、出力をご自身で貼り付けてください。パスワードや鍵のように見えました。"

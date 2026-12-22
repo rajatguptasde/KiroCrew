@@ -153,8 +153,20 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                     # sent as injected context, so a picture its text names stays a path.
                     # The turn reports this run: started now, it takes the run from
                     # the context; queued, from the entry's meta (queue_drain).
+                    from kiro_crew.dashboard import turn_credit_cap
                     from kiro_crew.tracing import workflows as trace_workflows
 
+                    # On an idle slot whose credit cap is spent no turn starts; the
+                    # result stays in the transcript above. A busy slot queues it,
+                    # and its drain decides.
+                    if not slot.running and not turn_credit_cap.allows_follow_up(slot):
+                        logger.info(
+                            "workflow %s result -> chat slot %s: no turn, its credit cap "
+                            "is spent",
+                            run_id,
+                            getattr(slot, "key", "?"),
+                        )
+                        return
                     with trace_workflows.delivering(run_id):
                         started = slot.enqueue_or_run_prompt(
                             prompt,

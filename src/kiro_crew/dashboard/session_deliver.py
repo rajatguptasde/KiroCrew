@@ -552,12 +552,15 @@ async def _deliver_peer(
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    from kiro_crew.dashboard import turn_credit_cap
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
+        # Another session's message, sent straight to the idle slot.
+        turn_credit_cap.note_turn_start(run_slot, None)
         if origin.untrusted:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
         elif origin.owner:

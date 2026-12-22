@@ -809,6 +809,7 @@ class AgentTurnSDK:
         verify_open: Callable[[Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
+        controls: TaskControls | None = None,
     ) -> tuple[str, Any]:
         """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
         the ``TurnUsage`` the engine reported for it, read before the session ends.
@@ -828,6 +829,7 @@ class AgentTurnSDK:
         turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
         the session runs, the stricter verdict holding (``also_agent``), and a call it
         does not settle asks the owner, never following the ``auto`` approval mode.
+        *controls* hold the turn's credit cap, as a pooled task's do; ``None`` for no cap.
         """
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent, own_only=False)
@@ -847,6 +849,8 @@ class AgentTurnSDK:
             if running != asked:
                 raise self._refuse(running, "the session does not run the Bot's worker")
             await verify_open(sessions)
+            if controls is not None:
+                controls.bind(provider, key, running)
         except BaseException:
             await self._end(sessions, key)
             raise
@@ -865,9 +869,16 @@ class AgentTurnSDK:
                 cancel_ack_secs=cancel_ack_secs,
                 gate_agent=bot,
                 release=False,
+                observer=controls.observe if controls is not None else None,
+                controls=controls,
             )
         finally:
-            await self._end(sessions, key)
+            try:
+                if controls is not None:
+                    # A stop's cancel settles before the session ends.
+                    await controls.close()
+            finally:
+                await self._end(sessions, key)
 
     async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
         """Release *key*'s lease (when held) and end its session. Never raises."""

@@ -10798,6 +10798,9 @@
         "kas_route_relay": "你的代理通过 kiro-cli 运行。",
         "kas_route_bundle": "你的代理在 {{productName}} 自带的引擎上运行。",
         "kas_route_lead": "{{route}}{{message}}",
+        "credit_cap_monitor_wake": "这次请求已达到额度上限，监控唤醒没有运行。",
+        "credit_cap_resource_wake": "这次请求已达到额度上限，资源更新没有唤醒智能体。",
+        "credit_cap_subagent_health": "这次请求已达到额度上限，子代理健康提醒没有运行。",
         "resource_wake_budget_paused": "{{server}} 上的资源订阅 {{subscription}} 已达到 {{day}}（UTC）的 {{limit}} 次唤醒上限，将暂停到下一个 UTC 日。期间的更新会在暂停结束后合并为一次唤醒。",
         "terminal_output_not_queued_full": "如果智能体需要，请把命令输出粘贴到你的消息里。",
         "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。"

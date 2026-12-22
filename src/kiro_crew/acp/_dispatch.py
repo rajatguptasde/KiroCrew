@@ -27,6 +27,7 @@ from kiro_crew import (  # noqa: F401
     spawn_call_receipts,
 )
 from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
+from kiro_crew.acp.credit_math import add_credits  # noqa: F401 - re-exported for importers
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -580,8 +581,9 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
 def sum_credit_values(metering: object) -> float:
     """The credit total of one ``meteringUsage`` list, kept finite.
 
-    Each entry is read by :func:`parse_credit_value`; an entry that would push
-    the total past float range (two ``1e308`` entries) is left out.
+    Each entry is read by :func:`parse_credit_value` and added in decimal
+    (:func:`add_credits`); an entry that would push the total past float range
+    (two ``1e308`` entries) is left out.
     """
     credits = 0.0
     if isinstance(metering, list):
@@ -589,12 +591,6 @@ def sum_credit_values(metering: object) -> float:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
                 credits = add_credits(credits, parse_credit_value(entry.get("value")))
     return credits
-
-
-def add_credits(total: float, more: float) -> float:
-    """``total + more``, or *total* unchanged when the sum would pass float range."""
-    added = total + more
-    return added if math.isfinite(added) else total
 
 
 def parse_credit_value(value: object) -> float:

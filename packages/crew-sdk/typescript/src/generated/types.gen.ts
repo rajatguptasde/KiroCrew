@@ -599,7 +599,7 @@ export type CreateNotificationRequest = {
 };
 
 /**
- * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+ * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, proposed). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
 export type CreateResponseRequest = {
     /**
@@ -610,6 +610,15 @@ export type CreateResponseRequest = {
      * Omit to create a new conversation.
      */
     conversation?: string;
+    /**
+     * Crew's own settings for this turn. Amendment, 2026-12-22, proposed.
+     */
+    crew?: {
+        /**
+         * A soft cap on the credits this turn is billed; omit for none. The engine reports credits when a prompt ends, so the cap is checked between prompts: a running prompt is not cut, the turn can pass the cap by any amount, and what a sub-agent spends is not counted. Once the turn was billed the cap or more it sends no further prompt (a retry, a continuation, a second json_schema attempt), and a turn that still needed one is `incomplete` with reason `budget_exceeded`. A sub-agent report that comes back after the cap is not read in this turn; it stays in the session's transcript. A turn whose answer was finished is `completed`, over the cap or not; `usage.credits` says what it was billed. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this turn alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs.
+         */
+        max_credits?: number;
+    };
     input: string | Array<InputItem>;
     /**
      * Appended after the agent's own prompt; cannot replace it.
@@ -1205,9 +1214,9 @@ export type GrantSelf = {
 export type GrantStatus = 'active' | 'throttled' | 'paused' | 'revoked';
 
 /**
- * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+ * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, proposed): the turn was billed its `crew.max_credits` or more and still needed another prompt.
  */
-export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch';
+export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch' | 'budget_exceeded';
 
 export type InputContentPart = InputText | InputImage | InputFile;
 

@@ -268,8 +268,12 @@ def _arm_synthesis_recheck(state: DashboardState, slot: _ChatSlot) -> None:
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
         elif verdict == SYNTHESIS_CLEAR and _still_wanted():
-            # Re-read after the store read: the tab may have started closing.
-            _launch_synthesis(state, slot)
+            from kiro_crew.dashboard import turn_credit_cap
+
+            # Re-read after the store read: the tab may have started closing. The slot
+            # is idle here, so the credit cap's refusal marks no turn.
+            if turn_credit_cap.allows_follow_up(slot):
+                _launch_synthesis(state, slot)
 
     def _fire() -> None:
         task = asyncio.ensure_future(_recheck())
@@ -380,6 +384,7 @@ async def _finish_queue_cycle(
         # one fire-gate read (`synthesis_fire_verdict`).
         verdict = await synthesis_fire_verdict(state, slot)
         from kiro_crew import crew_pause
+        from kiro_crew.dashboard import turn_credit_cap
 
         will_synthesize = (
             verdict == SYNTHESIS_CLEAR
@@ -388,6 +393,8 @@ async def _finish_queue_cycle(
             # Conductor mode "Pause all" holds this session: the synthesis stays
             # armed, and the turn end after Resume all (or its Continue) fires it.
             and not crew_pause.holds_slot(slot)
+            # Last: a refusal marks the turn as stopped by its credit cap.
+            and turn_credit_cap.allows_follow_up(slot)
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)

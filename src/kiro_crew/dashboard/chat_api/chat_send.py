@@ -1839,6 +1839,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_gate.note_admission_ended(slot, turn_admission)
             state.push_slots_update()
 
+        from kiro_crew.dashboard import turn_credit_cap
+
+        turn_credit_cap.note_turn_start(slot, None)
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")

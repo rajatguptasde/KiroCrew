@@ -158,6 +158,9 @@ class _ChatSlot:
         "_live_thinking",
         "_last_stop_reason",
         "_billed_usage",
+        "_max_credits",
+        "_credit_stopped",
+        "_others_turn_started",
         "_created_by",
         "_attribution",
         "_participants",
@@ -542,6 +545,9 @@ class _ChatSlot:
     _summary_turn_generation: int
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
+    _max_credits: float | None
+    _credit_stopped: bool
+    _others_turn_started: bool
     _created_by: str
     _attribution: Any
     _participants: list[dict[str, Any]]

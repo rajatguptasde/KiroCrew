@@ -11288,6 +11288,9 @@
         "kas_route_relay": "Tu agente funciona a través de kiro-cli.",
         "kas_route_bundle": "Tu agente funciona con el motor propio de {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
+        "credit_cap_monitor_wake": "Una activación del monitor no se ejecutó porque la solicitud alcanzó su límite de créditos.",
+        "credit_cap_resource_wake": "Una actualización de recurso no activó al agente porque la solicitud alcanzó su límite de créditos.",
+        "credit_cap_subagent_health": "Un aviso sobre el estado de un subagente no se ejecutó porque la solicitud alcanzó su límite de créditos.",
         "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave."

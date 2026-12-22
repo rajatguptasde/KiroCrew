@@ -785,6 +785,12 @@ async def _start_next_queued_turn(
     # purge, the dequeue itself — must see only entries that may still deliver.
     _drop_stale_admissions(state, slot, selected_id=required_queue_id)
     _drop_stale_resource_wakes(state, slot)
+    # A turn that spent its credit cap sends no further prompt of its own. Asked after
+    # the sweeps: an entry that would send no prompt does not cut a finished answer short.
+    from kiro_crew.dashboard import turn_credit_cap
+
+    _drop_stale_health_notices(state, slot)
+    turn_credit_cap.drop_follow_ups(state, slot)
     # The sweep may have dropped that recovery, leaving a new turn at the head.
     if (
         predecessor_actor
@@ -1854,6 +1860,7 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    turn_credit_cap.note_turn_start(slot, tuple(consumed))
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents
     from kiro_crew.tracing import workflows as trace_workflows

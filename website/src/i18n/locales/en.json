@@ -4995,6 +4995,9 @@
         "kas_route_relay": "Your agent runs through kiro-cli.",
         "kas_route_bundle": "Your agent runs on {{productName}}'s own engine.",
         "kas_route_lead": "{{route}} {{message}}",
+        "credit_cap_monitor_wake": "A monitor wake did not run because the request reached its credit cap.",
+        "credit_cap_resource_wake": "A resource update did not wake the agent because the request reached its credit cap.",
+        "credit_cap_subagent_health": "A sub-agent health notice did not run because the request reached its credit cap.",
         "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key."

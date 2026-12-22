@@ -296,6 +296,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
                 ("session_deliver.py", "deliver"),
+                # A workflow's result on an idle slot asks the credit cap before it
+                # starts a turn; on a reserved slot it queues and the drain asks.
+                ("server_runtime/workflow_startup.py", "_initialize_workflow_service"),
                 # A peer's steer needs a running turn to cut into.
                 ("session_deliver.py", "_deliver_peer"),
                 ("session_control_parts/session_create.py", "create_session"),

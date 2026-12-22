@@ -804,10 +804,11 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 
 ## CreateResponseRequest
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, proposed). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `crew` | object | no | Crew's own settings for this turn. Amendment, 2026-12-22, proposed. |
 | `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. |
 | `input` | string or array of [InputItem](schemas.md#inputitem) | yes |  |
 | `instructions` | string | no | Appended after the agent's own prompt; cannot replace it. |
@@ -1134,9 +1135,9 @@ Type: `active`, `throttled`, `paused`, `revoked`.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, proposed): the turn was billed its `crew.max_credits` or more and still needed another prompt.
 
-Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
+Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
 ## InputContentPart
 

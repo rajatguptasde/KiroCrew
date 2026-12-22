@@ -427,6 +427,14 @@ async def _start_dashboard_wake_turn(
     # all sees running and stops.
     if crew_pause.holds_slot(slot):
         return MonitorDispatchResult.BUSY
+    from kiro_crew.dashboard import turn_credit_cap
+
+    # A wake is a follow-up the slot's capped turn led to: none starts once that cap
+    # is spent. Answered as a busy slot is, so a monitor stays armed and a plain nudge
+    # counts no cycle: both run again once someone else's message lifts the cap.
+    if not turn_credit_cap.allows_follow_up(slot):
+        turn_credit_cap.note_monitor_wake(self.dashboard_state, slot, loop.id)
+        return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip
     # instead of echoing the whole instruction payload as a chat bubble.

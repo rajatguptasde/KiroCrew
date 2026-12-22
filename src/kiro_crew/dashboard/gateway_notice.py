@@ -244,6 +244,12 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 
+# A wake a ``/v1/responses`` turn's spent credit cap kept from running
+# (``dashboard/turn_credit_cap``). Fixed text; no args.
+GATEWAY_NOTICE_CREDIT_CAP_MONITOR_WAKE = "credit_cap_monitor_wake"
+GATEWAY_NOTICE_CREDIT_CAP_RESOURCE_WAKE = "credit_cap_resource_wake"
+GATEWAY_NOTICE_CREDIT_CAP_SUBAGENT_HEALTH = "credit_cap_subagent_health"
+
 # A Run in terminal's output the chat's next-turn queue refused
 # (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
 GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
@@ -268,6 +274,15 @@ GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
 )
 GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
     "Paste the output yourself if the agent needs it. It looked like a password or key."
+)
+GATEWAY_CREDIT_CAP_MONITOR_WAKE_TEXT = (
+    "A monitor wake did not run because the request reached its credit cap."
+)
+GATEWAY_CREDIT_CAP_RESOURCE_WAKE_TEXT = (
+    "A resource update did not wake the agent because the request reached its credit cap."
+)
+GATEWAY_CREDIT_CAP_SUBAGENT_HEALTH_TEXT = (
+    "A sub-agent health notice did not run because the request reached its credit cap."
 )
 
 

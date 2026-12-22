@@ -1019,11 +1019,94 @@ def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
     import copy
 
     reply = members_sdk.MemberTurnReply(
-        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}
+        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}, stopped="max_credits"
     )
     for again in (copy.copy(reply), copy.deepcopy(reply)):
         assert isinstance(again, members_sdk.MemberTurnReply) and again == "done"
         assert (again.response_id, again.usage) == (reply.response_id, reply.usage)
+        assert again.stopped == "max_credits"
+    assert members_sdk.MemberTurnReply("done").stopped == ""
+
+
+def _spends(monkeypatch, prompts: list[float]) -> None:
+    """The turn's stream: each of *prompts* ends billed that many credits."""
+    from kiro_crew import llm_helpers
+    from kiro_crew.acp.types import TurnUsage
+    from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
+
+    async def _stream(provider: Any, message: str, **kwargs: Any) -> str:
+        spent = 0.0
+        for credits in prompts:
+            spent += credits
+            provider.last_prompt_stats = SimpleNamespace(
+                to_turn_usage=lambda total=spent: TurnUsage(credits=total)
+            )
+            await kwargs["on_event"](LLMEvent(kind=EVENT_COMPLETE))
+        return "done"
+
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
+
+
+@pytest.mark.parametrize(
+    ("cap", "stopped", "cancels"),
+    [(None, "", 0), (5.0, "", 0), (2.0, "max_credits", 1), (0.5, "max_credits", 2)],
+)
+def test_a_capped_turn_says_when_it_spent_its_credits(
+    granted, turning, monkeypatch, cap, stopped, cancels
+) -> None:
+    asked: list[float] = []
+
+    async def _cancel(_self: Any, *, wait_ack_timeout: float = 0.0) -> str:
+        asked.append(wait_ack_timeout)
+        return "acked"
+
+    monkeypatch.setattr(_Provider, "cancel", _cancel)
+    _spends(monkeypatch, [1.0, 1.0])
+    member = _create()
+    sessions = _Manager()
+    kwargs = {} if cap is None else {"max_credits": cap}
+    got = _run(_sdk(manager_=sessions).run(member.member_id, "go", **kwargs))
+    # The answer is given with what it cost, over the cap or not.
+    assert (got, got.usage, got.stopped) == ("done", {"credits": 2.0}, stopped)
+    # The harness is asked to cancel what is left, once per prompt at most.
+    assert (len(asked) > 0) is (cancels > 0) and len(asked) <= cancels
+    assert sessions.events[-1] == ("destroy", _turn_key(member))
+
+
+def test_a_turn_with_no_cap_is_streamed_as_before(granted, turning) -> None:
+    member = _create()
+    _run(_sdk().run(member.member_id, "go"))
+    (stream,) = turning["streams"]
+    assert "turn_floor" not in stream
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, "1", float("nan"), 10**400])
+def test_a_cap_that_is_not_a_number_above_zero_is_refused(granted, rows, turning, cap) -> None:
+    member = _create()
+    sessions = _Manager()
+    refused = _refused(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=cap))
+    assert refused == members_sdk.INVALID_MAX_CREDITS
+    assert sessions.opened == [] and turning["streams"] == []
+    assert _denials(rows, "app_member_turn") == [members_sdk.INVALID_MAX_CREDITS]
+
+
+def test_a_cap_is_refused_on_a_harness_that_bills_no_credits(
+    granted, rows, turning, monkeypatch
+) -> None:
+    from kiro_crew import mate_worker
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    member = _create()
+    monkeypatch.setattr(
+        mate_worker, "crewmate_worker_backend", lambda _cfg, _crew=None: ACP_BACKEND_CLAUDE
+    )
+    sessions = _Manager()
+    refused = _refused(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=1))
+    assert refused == members_sdk.CREDITS_UNREPORTED
+    assert sessions.opened == [] and turning["streams"] == []
+    assert _denials(rows, "app_member_turn") == [members_sdk.CREDITS_UNREPORTED]
+    # The same harness still runs a turn with no cap.
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "go")) == "done"
 
 
 @pytest.mark.parametrize(

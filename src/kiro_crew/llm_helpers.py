@@ -251,6 +251,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         name_grant,
         permission_floor,
     )
+    from kiro_crew.acp.credit_math import add_credits  # noqa: F401
     from kiro_crew.agent_sdk import (  # noqa: F401
         CONTEXT_EVENT_COMPACTION,
     )

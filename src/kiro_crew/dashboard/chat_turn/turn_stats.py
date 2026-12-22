@@ -1416,6 +1416,21 @@ def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
     turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
 
 
+def _note_unrecorded_billing(turn: _ChatTurn) -> None:
+    """Note the billing of a turn whose ending wrote no usage row. Never raises.
+
+    An attempt that failed before its first token and queued its own retry is one: the
+    engine can still have billed it. Read before the queue hand-off, so the total is
+    whole when the next prompt is decided. The billing is left on the provider, and a
+    turn that never took its snapshot of it (``_turn_stats0``) sent no prompt.
+    """
+    if turn._turn_usage_noted or turn._turn_stats0 is _NO_PRIOR_STATS:
+        return
+    _note_turn_billed(
+        turn, provider_last_turn_usage(turn.client, since=turn._turn_stats0, consume=False)
+    )
+
+
 class _AbnormalTurnEvent:
     """Minimal ``event`` carrier for the abnormal-end usage row.
 

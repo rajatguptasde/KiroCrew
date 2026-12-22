@@ -965,6 +965,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
         "dashboard/chat_turn/queue_drain.py",
+        # A sub-agent report a capped turn drops: redacted before its transcript row is
+        # appended, as queue_drain's row is. The row leaves through the dashboard's sinks.
+        "dashboard/turn_credit_cap.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/session_events.py",
         # Words a harness notice as the notice row session_events appends; the row

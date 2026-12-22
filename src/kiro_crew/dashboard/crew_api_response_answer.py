@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn, write_sse_or_abort
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -330,6 +331,10 @@ async def _answer(
     # cancel and still ends its cycle.
     if cancelled or _stop_took_effect(slot):
         return respond("cancelled", output("cancelled"))
+    if slot._credit_stopped:
+        return respond(
+            "incomplete", output("incomplete"), incomplete=turn_credit_cap.BUDGET_EXCEEDED
+        )
     if not ended:
         # It ended without the row that closes a turn's cycle.
         logger.warning("Crew API turn %s failed: no end", answering.response_id)
@@ -405,6 +410,9 @@ async def _answer_turn(
     if answering.kept["status"] == "completed" and result.turn.result is None:
         if result.stopped():
             return _as_data(answering, final, answering.response("cancelled"))
+        if not turn_credit_cap.allows_next_prompt(slot):
+            over = answering.response("incomplete", incomplete=turn_credit_cap.BUDGET_EXCEEDED)
+            return _as_data(answering, final, over)
         # The second attempt's feed reads the first one's record again, so its answer
         # holds the tool items of both.
         final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)

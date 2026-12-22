@@ -252,6 +252,7 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
+    _RECOVERY_TURN_META_KEY,
     _REPLAYS_COMPLETION_KEY,
     _RESTORED_DRAIN_IDS,
     _STARTED_QUEUE_IDS,

@@ -154,6 +154,9 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  credit_cap_monitor_wake: { role: 'notice', card: 'notice', tone: 'info' },
+  credit_cap_resource_wake: { role: 'notice', card: 'notice', tone: 'info' },
+  credit_cap_subagent_health: { role: 'notice', card: 'notice', tone: 'info' },
   terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
@@ -272,6 +275,9 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  credit_cap_monitor_wake: 'pages.chat.gatewayNotice.credit_cap_monitor_wake',
+  credit_cap_resource_wake: 'pages.chat.gatewayNotice.credit_cap_resource_wake',
+  credit_cap_subagent_health: 'pages.chat.gatewayNotice.credit_cap_subagent_health',
   terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
 } as const satisfies Record<GatewayNoticeToken, string>
@@ -694,6 +700,18 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^Resource subscription (?<subscription>\S+) on (?<server>.+?) reached its (?<limit>\d+) wakes for (?<day>\S+) \(UTC\) and is paused until the next UTC day\. Updates meanwhile are folded into one wake after the pause\.$/u,
     token: 'resource_wake_budget_paused',
+  },
+  {
+    re: /^A monitor wake did not run because the request reached its credit cap\.$/u,
+    token: 'credit_cap_monitor_wake',
+  },
+  {
+    re: /^A resource update did not wake the agent because the request reached its credit cap\.$/u,
+    token: 'credit_cap_resource_wake',
+  },
+  {
+    re: /^A sub-agent health notice did not run because the request reached its credit cap\.$/u,
+    token: 'credit_cap_subagent_health',
   },
   {
     re: /^Paste the command's output into your message if the agent needs it\.$/u,

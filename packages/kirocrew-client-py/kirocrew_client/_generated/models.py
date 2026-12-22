@@ -352,6 +352,20 @@ class CreateNotificationRequest(BaseModel):
     title: Annotated[str, Field(max_length=500)]
 
 
+class Crew1(BaseModel):
+    """
+    Crew's own settings for this turn. Amendment, 2026-12-22, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    max_credits: Annotated[float | None, Field(gt=0.0)] = None
+    """
+    A soft cap on the credits this turn is billed; omit for none. The engine reports credits when a prompt ends, so the cap is checked between prompts: a running prompt is not cut, the turn can pass the cap by any amount, and what a sub-agent spends is not counted. Once the turn was billed the cap or more it sends no further prompt (a retry, a continuation, a second json_schema attempt), and a turn that still needed one is `incomplete` with reason `budget_exceeded`. A sub-agent report that comes back after the cap is not read in this turn; it stays in the session's transcript. A turn whose answer was finished is `completed`, over the cap or not; `usage.credits` says what it was billed. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this turn alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs.
+    """
+
+
 class Reasoning(BaseModel):
     """
     Reasoning summary (phase 2), off by default: without this field no reasoning item is returned. Summaries only, never the raw reasoning. A level that is not in the agent's `reasoning_summary` is 422 capability_unavailable.
@@ -757,7 +771,7 @@ class Metadata(
     """
 
 
-class Crew1(BaseModel):
+class Crew2(BaseModel):
     description: str | None = None
     kind: str | None = None
     """
@@ -1342,7 +1356,7 @@ class Conversation1(BaseModel):
     id: Annotated[str | None, Field(pattern="^conv_")] = None
 
 
-class Crew2(BaseModel):
+class Crew3(BaseModel):
     """
     Fields added by Crew.
     """
@@ -1362,7 +1376,7 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, proposed): the turn was billed its `crew.max_credits` or more and still needed another prompt. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others.
     """
 
 
@@ -2196,7 +2210,7 @@ class Model(BaseModel):
     """
     Unix seconds.
     """
-    crew: Crew1 | None = None
+    crew: Crew2 | None = None
     id: str
     object: Literal["model"]
     owned_by: str
@@ -2304,7 +2318,7 @@ class Response(BaseModel):
     """
     Unix seconds.
     """
-    crew: Crew2 | None = None
+    crew: Crew3 | None = None
     """
     Fields added by Crew.
     """
@@ -2770,7 +2784,7 @@ class ScheduleList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, proposed). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False
@@ -2780,6 +2794,10 @@ class CreateResponseRequest(BaseModel):
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
     """
     Omit to create a new conversation.
+    """
+    crew: Crew1 | None = None
+    """
+    Crew's own settings for this turn. Amendment, 2026-12-22, proposed.
     """
     input: str | list[MessageInput | FunctionCallOutputInput | McpApprovalResponseInput]
     instructions: str | None = None
