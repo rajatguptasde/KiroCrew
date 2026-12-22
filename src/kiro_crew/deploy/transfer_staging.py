@@ -34,7 +34,7 @@ import errno
 import os
 import secrets
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew import platform_compat
@@ -126,10 +126,14 @@ def _cut_child(root: platform_compat.PinnedDirectory, prefix: str) -> str:
 
 
 @contextlib.contextmanager
-def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
+def pinned_staging(
+    prefix: str, *, keep: Callable[[], bool] | None = None
+) -> Iterator[tuple[Path, int]]:
     """A private directory under the staging root and its pinned descriptor.
 
-    Yields ``(path, dir_fd)`` for the scope and removes both on exit. The root is
+    Yields ``(path, dir_fd)`` for the scope and removes both on exit, unless *keep*
+    is given and answers true then: the directory then outlives the scope, for the
+    caller to name, and only the hourly sweep reclaims it. The root is
     pinned first (:func:`_pinned_root`), the directory is created relative to that pin,
     and it is then opened through the pin, which refuses a link or reparse point at
     its name, so neither name is resolved twice. On POSIX the descriptor is a
@@ -159,7 +163,8 @@ def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
             yield path, child.fileno()
         finally:
             child.close()
-            shutil.rmtree(path, ignore_errors=True)
+            if keep is None or not keep():
+                shutil.rmtree(path, ignore_errors=True)
     finally:
         root.close()
 

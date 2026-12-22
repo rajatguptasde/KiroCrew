@@ -71,6 +71,13 @@ def test_a_directory_is_cut_pinned_and_removed(data_home) -> None:
     assert (data_home / staging.STAGING_DIR_LEAF).is_dir()
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_directory_asked_to_stay_outlives_its_scope(data_home, kept) -> None:
+    with staging.pinned_staging("call-", keep=lambda: kept) as (path, _dir_fd):
+        (path / "save").write_text("x", encoding="utf-8")
+    assert path.exists() is kept
+
+
 @pytest.mark.parametrize("prefix", ["../x", "a/b", f"a{os.sep}b"])
 def test_a_prefix_that_names_a_path_is_refused(data_home, prefix) -> None:
     with pytest.raises(ValueError, match="plain name"):
