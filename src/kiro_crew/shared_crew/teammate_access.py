@@ -31,7 +31,8 @@ owner's (:func:`is_owner_only_for_teammates`):
   webhook bearer; shutdown; and a path not in canonical form. Each is a credential
   that would outlive the teammate's access, or the gateway process. Plus a channel
   connection's writes (:data:`CHANNEL_CONNECTION_WRITES`), which hold the channel's
-  token, and a cron job's secret grants (:data:`CRON_SECRET_GRANTS`);
+  token, a cron job's secret grants (:data:`CRON_SECRET_GRANTS`), and Start now on a
+  queued chat turn (:data:`START_NOW_PATHS`), which jumps other people's waits;
 * managing who may reach the Crew: invites, the access card and the preview switch,
   which ``routes_invites._owner_refusal`` holds to the local operator or this
   machine's own tailnet user; the mobile setup (``tailnet_mobile``); turning Remote
@@ -74,6 +75,7 @@ __all__ = [
     "KIRO_MEMORY_PATH_PREFIXES",
     "MANAGED_ENV_PATH_PREFIXES",
     "REMOTE_ACCESS_WRITES",
+    "START_NOW_PATHS",
     "TEAMMATE_WS_FLAG",
     "TERMINAL_PATH_PREFIXES",
     "is_admission_config_key",
@@ -123,6 +125,10 @@ CHANNEL_CONNECTION_WRITES = (
     re.compile(r"\A/api/channels/(?:weixin|whatsapp)/"),
     re.compile(r"\A/api/messaging/teams/?\Z"),
 )
+
+#: Start now on a queued chat turn: it trades another person's wait for the
+#: caller's, so only the machine owner may use it.
+START_NOW_PATHS = re.compile(r"\A/api/chat/slots/[^/]+/start-now/?\Z")
 
 #: A cron job's vault-secret grants: granting one hands the secret's value to a job
 #: the teammate can read the output of.
@@ -180,7 +186,7 @@ def is_owner_only_for_teammates(request: Any) -> bool:
         )
     ):
         return True
-    if CRON_SECRET_GRANTS.match(path):
+    if CRON_SECRET_GRANTS.match(path) or START_NOW_PATHS.match(path):
         return True
     method = str(getattr(request, "method", "GET") or "GET").upper()
     if method in ("GET", "HEAD"):

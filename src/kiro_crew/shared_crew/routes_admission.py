@@ -4,8 +4,9 @@ Read and write access follows the existing dashboard auth: these handlers run
 behind ``token_auth_middleware`` like every other ``/api`` route and add no
 authorization of their own, because every authorized collaborator has equal
 rights. The exceptions: cancelling a planned task or a schedule run keeps the
-owner gate its own cancel route has, and an app token may neither cancel work nor
-list another session's work (403 ``app_token_not_allowed``). Cancellation is compare-and-set on the record's ``revision``; a stale
+owner gate its own cancel route has, an app token may neither cancel work nor
+list another session's work (403 ``app_token_not_allowed``), and Start now is the
+machine owner's alone, teammates included. Cancellation is compare-and-set on the record's ``revision``; a stale
 or illegal request answers 409 with the server's ``current`` record.
 
 Shapes:
@@ -23,6 +24,13 @@ Shapes:
 ``POST /api/shared-crew/work/{work_id}/cancel`` ``{"expected_revision": int}``
     200 with the next public record; 404 ``not_found``; 409 ``stale_revision``
     or ``invalid_transition`` with ``current``.
+``POST /api/chat/slots/{slot}/start-now`` ``{}``
+    The machine owner starts the tab's queued chat turn ahead of fair admission
+    (``admission_start_now``). 200 ``{"started", "forced", "work", ...}``, also
+    for a turn already admitted; 409 ``not_queued``; 429 ``start_now_limit``;
+    503 ``memory_floor``; 500 ``runtime_error``; 403 ``owner_only`` for any non-owner
+    and ``app_token_not_allowed`` for an app token; 404 ``slot_not_found``. The
+    path is in ``teammate_access.START_NOW_PATHS``.
 """
 
 from __future__ import annotations
@@ -32,7 +40,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.shared_crew import admission_gate
+from kiro_crew.shared_crew import admission_gate, admission_start_now
 from kiro_crew.shared_crew.admission import (
     InvalidTransition,
     OperationKind,
@@ -50,6 +58,7 @@ logger = logging.getLogger(__name__)
 CAPACITY_PATH = "/api/shared-crew/capacity"
 WORK_PATH = "/api/shared-crew/work"
 CANCEL_PATH = "/api/shared-crew/work/{work_id}/cancel"
+START_NOW_PATH = "/api/chat/slots/{slot}/start-now"
 _OWNER_ONLY_CANCEL = frozenset({OperationKind.TASK, OperationKind.CRON})
 
 FAIRNESS_DESCRIPTION: dict[str, Any] = {
@@ -75,6 +84,7 @@ async def api_capacity(request: web.Request) -> web.Response:
     report = await service.containment_report() if service.enabled else None
     body["containment"] = None if report is None else report.to_dict()
     body["fairness"] = FAIRNESS_DESCRIPTION
+    body["start_now"] = admission_start_now.forced_in_use(service)
     return web.json_response(body)
 
 
@@ -192,11 +202,118 @@ def _audit_cancel(request: web.Request, work_id: str, work: Any, outcome: Action
         logger.debug("shared crew cancel audit failed", exc_info=True)
 
 
+def _record_start_now(request: web.Request, refusal: str = "", **kw: Any) -> None:
+    from kiro_crew.shared_crew.identity import actor_of
+
+    kw.setdefault("session_key", "")
+    kw.setdefault("target", "")
+    caller = admission_start_now.caller_of(request)
+    admission_start_now.record_attempt(
+        actor=actor_of(request), caller=caller, refusal=refusal, **kw
+    )
+
+
+def record_checkpoint_refusal(request: web.Request) -> None:
+    """Record a Start now request the slot-ownership checkpoint refused before the handler."""
+    resource = request.match_info.route.resource
+    if request.method != "POST" or getattr(resource, "canonical", "") != START_NOW_PATH:
+        return
+    app_caller = admission_start_now.caller_of(request) == admission_start_now.CALLER_APP
+    _record_start_now(
+        request,
+        (
+            admission_start_now.REASON_APP_TOKEN
+            if app_caller
+            else admission_start_now.REASON_OWNER_ONLY
+        ),
+    )
+
+
+async def api_slot_start_now(request: web.Request) -> web.Response:
+    from kiro_crew.dashboard.handlers._shared_access import (
+        _owner_denial_response,
+        require_owner_dashboard_request,
+    )
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.dashboard.slot_ownership import slot_not_found
+    from kiro_crew.shared_crew.admission_entry import current_work_id
+
+    if request.get("app"):
+        _record_start_now(request, admission_start_now.REASON_APP_TOKEN)
+        return web.json_response(
+            {"error": "apps cannot use this route", "code": "app_token_not_allowed"}, status=403
+        )
+    if request.get("internal_auth") is True:
+        _record_start_now(request, admission_start_now.REASON_OWNER_ONLY)
+        return web.json_response(
+            {"error": "owner authorization required", "code": "owner_only"}, status=403
+        )
+    # A teammate fails here already (the path is owner-only for teammates); the
+    # second check keeps the route the machine owner's if that table ever drifts.
+    denied = await require_owner_dashboard_request(request, "shared_crew.start_now")
+    if denied is None and not is_host_owner_dashboard_request(request):
+        denied = _owner_denial_response(request)
+    if denied is not None:
+        _record_start_now(request, admission_start_now.REASON_OWNER_ONLY)
+        return denied
+    state = request.app.get("state")
+    slots = getattr(state, "_slots", None)
+    slot = slots.get(request.match_info.get("slot", "")) if isinstance(slots, dict) else None
+    if slot is None:
+        outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.NOT_QUEUED)
+        _record_start_now(request, outcome=outcome)
+        return slot_not_found()
+    service = await admission_gate.current_service()
+    work_id = current_work_id(slot)
+    outcome = await admission_start_now.start_now(service, work_id)
+    session_key = outcome.work.session_key if outcome.work is not None else ""
+    _record_start_now(request, session_key=session_key, target=work_id, outcome=outcome)
+    usage = outcome.start_now_usage()
+    if outcome.started:
+        body: dict[str, Any] = {
+            "started": True,
+            "forced": outcome.forced,
+            "start_now": usage,
+            "work": outcome.work.to_public_dict() if outcome.work is not None else None,
+        }
+        if outcome.forced:
+            body["over"] = list(outcome.over)
+        return web.json_response(body)
+    if outcome.reason is ReasonCode.START_NOW_LIMIT:
+        return web.json_response(
+            {
+                "error": "two turns already started early",
+                "code": "start_now_limit",
+                "start_now": usage,
+            },
+            status=429,
+        )
+    if outcome.reason is ReasonCode.MEMORY_FLOOR:
+        return web.json_response(
+            {"error": "the host is low on memory", "code": "memory_floor"}, status=503
+        )
+    if outcome.reason is ReasonCode.RUNTIME_ERROR:
+        return web.json_response(
+            {"error": "the turn could not be started", "code": "runtime_error"}, status=500
+        )
+    return web.json_response(
+        {"error": "no turn waits in the queue on this tab", "code": "not_queued"}, status=409
+    )
+
+
 def register(app: web.Application) -> None:
     """Register the Shared Crew admission routes on *app* (wired by integration)."""
     app.router.add_get(CAPACITY_PATH, api_capacity)
     app.router.add_get(WORK_PATH, api_work)
     app.router.add_post(CANCEL_PATH, api_work_cancel)
+    app.router.add_post(START_NOW_PATH, api_slot_start_now)
 
 
-__all__ = ["CANCEL_PATH", "CAPACITY_PATH", "WORK_PATH", "register", "work_session_keys"]
+__all__ = [
+    "CANCEL_PATH",
+    "CAPACITY_PATH",
+    "START_NOW_PATH",
+    "WORK_PATH",
+    "register",
+    "work_session_keys",
+]

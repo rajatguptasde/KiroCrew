@@ -151,6 +151,9 @@ PRINCIPAL_CPU_QUOTA_PERCENT = 800
 PRINCIPAL_MEMORY_MAX_MB = 24576
 PRINCIPAL_TASKS_MAX = 8192
 CREW_CPU_QUOTA_PERCENT = 2400
+#: Chat turns the owner's Start now may run above the limits at once, host-wide.
+#: A constant, not a setting, so no config edit can lift the bound.
+START_NOW_EXTRA_MAX = 2
 
 #: The boolean knobs read with ``_safe_bool``. The exposure switches in
 #: SHARED_CREW_EXPOSURE_FLAGS are booleans read fail-narrow on their own; every
