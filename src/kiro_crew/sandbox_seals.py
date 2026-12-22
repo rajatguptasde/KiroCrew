@@ -271,6 +271,8 @@ def _linked_kiro_hook_files(
     walk: Callable[[str], list[str]],
     replaceable: Callable[[str], bool],
     is_scanned: Callable[[str], bool] | None = lambda name: name.endswith((".json", ".sh")),
+    *,
+    broken_names: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -315,8 +317,12 @@ def _linked_kiro_hook_files(
       folder on the chain is returned in *links* whatever the chain ends at, so the
       agent cannot break the chain with a hook file of its own: Seatbelt denies writing
       each one, and the namespace launcher pins each link itself without following it.
-      That launcher seals only a file that exists, so there a missing target can still
-      be created (a known limit).
+      That launcher seals only a file that exists, so a missing target, and a missing
+      folder a chain steps through (returned in *folders*), can still be created there;
+      for the hooks folders ``_broken_hook_link_seals`` seals the folder that would hold
+      it instead (elsewhere a known limit). The optional *broken_names* output records
+      only the first missing name where the kernel lookup stops. It does not change the
+      returned files, links or folders.
     * A hook file, or the file a hook link reaches, with a second hard link is logged:
       its other name cannot be found to seal, so it stays writable (a known limit).
 
@@ -398,6 +404,24 @@ def _linked_kiro_hook_files(
                     # Every entry outside the folder the resolution steps on, a folder a
                     # ``..`` climbs back out of included, that the agent could replace
                     # (*replaceable*). The folder's own ancestors are sealed with it.
+                    if broken_names is not None:
+                        try:
+                            os.stat(path)
+                        except OSError as exc:
+                            if exc.errno == errno.ENOENT:
+                                resolution_way = walk(path)
+                                missing = next(
+                                    (
+                                        entry
+                                        for entry in resolution_way
+                                        if not os.path.lexists(entry)
+                                    ),
+                                    None,
+                                )
+                                if missing is None and not os.path.lexists(resolved):
+                                    missing = resolved
+                                if missing is not None:
+                                    broken_names.append(missing)
                     outside_way = [
                         e
                         for e in walk(path)
@@ -449,6 +473,94 @@ def _linked_kiro_hook_files(
         list(dict.fromkeys(chain_links)),
         list(dict.fromkeys(way_folders)),
     )
+
+
+def _broken_hook_link_seals(
+    names: list[str],
+    sealed: list[str],
+    folder_sealable: Callable[[str], bool] | None,
+    work_folders: tuple[str, ...] = (),
+    owner_uid: int | None = None,
+) -> tuple[list[str], list[str]]:
+    """What seals a hooks-folder link chain that stops at a name that is not there.
+
+    *names* are the first missing names where a hooks-folder link's kernel lookup
+    stops, collected separately by ``_linked_kiro_hook_files``; *sealed* are the folders
+    already sealed whole. Such a hook cannot load (``gate.sh ->
+    ~/dotfiles/missing/../gate.sh`` with no ``missing``, or a link to a file that is
+    gone), but whatever is created at the absent name would become it. Returns
+    ``(folders, absent)``. *absent* is every such name, for Seatbelt
+    to deny creating (pass *folder_sealable* ``None`` there). The namespace launcher
+    cannot seal an absent name, so *folders* is the existing folder that would hold each
+    one, resolved, to seal read-only whole when *folder_sealable* keeps it and it holds
+    none of *work_folders* (the spawn's own folders) or the per-user tool folders, and
+    *owner_uid* could rename it: in a sticky folder such as ``/tmp`` only the owner of
+    the folder or of the sticky folder can. The hook is already broken, so the folder
+    comes back once the person fixes or removes the link. Each case is logged.
+    """
+
+    def inside(name: str, folder: str) -> bool:
+        return os.path.commonpath([folder, name]) == folder
+
+    def renameable(folder: str) -> bool:
+        try:
+            folder_stat, parent_stat = os.stat(folder), os.stat(os.path.dirname(folder))
+        except OSError:
+            return False
+        uid = -1 if owner_uid is None else owner_uid
+        sticky = parent_stat.st_mode & stat.S_ISVTX
+        return not sticky or uid in (folder_stat.st_uid, parent_stat.st_uid)
+
+    absent = [name for name in dict.fromkeys(names) if not os.path.lexists(name)]
+    folders: list[str] = []
+    # The folder is wherever the first missing name sits, not one the person linked, so
+    # one holding a folder the spawn works in, or a per-user tool folder every session
+    # writes (``~/.config``, ``~/.cache``), stays open. All compared resolved.
+    home = str(Path.home())
+    xdg = {"CONFIG": ".config", "CACHE": ".cache", "DATA": ".local/share", "STATE": ".local/state"}
+    tool_folders = [os.path.join(home, default) for default in xdg.values()]
+    for kind in xdg:
+        override = os.environ.get(f"XDG_{kind}_HOME", "")
+        if os.path.isabs(override):
+            tool_folders.append(override)
+    kept = [os.path.realpath(f) for f in (*work_folders, *tool_folders) if f]
+    for name in absent:
+        folder = os.path.dirname(name)
+        while not os.path.lexists(folder) and folder != os.path.dirname(folder):
+            folder = os.path.dirname(folder)
+        folder = os.path.realpath(folder)
+        if folder_sealable is None:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "the sandbox denies creating it",
+                name,
+            )
+        elif folder in folders or any(inside(folder, s) for s in sealed):
+            continue
+        elif (
+            os.path.isdir(folder)
+            and folder_sealable(folder)
+            and renameable(folder)
+            and not any(inside(k, folder) for k in kept)
+        ):
+            folders.append(folder)
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "%s, the folder that would hold it, is sealed read-only in the sandbox "
+                "until the link is fixed or removed",
+                name,
+                folder,
+            )
+        else:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there; %s, the folder that would "
+                "hold it, holds a hooks folder, the crew data home, a folder this session "
+                "works in or a per-user tool folder, or is a shared system folder, so a "
+                "sandboxed process can still create it",
+                name,
+                folder,
+            )
+    return folders, absent
 
 
 def _materialize_kiro_hooks_dirs() -> list[str]:
