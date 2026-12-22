@@ -1384,6 +1384,13 @@
       "registryTier": {
         "curated": "Team reviewed",
         "community": "Not vetted"
+      },
+      "ownerActions": {
+        "heading": "What its tools may ask you to do",
+        "risk_low": "Low risk; “Trust all tools” and YOLO answer it",
+        "risk_high": "High risk; “Trust all tools” and YOLO answer it",
+        "risk_owner_types": "You type it; no mode answers it",
+        "risk_no_question": "No question"
       }
     },
     "artifactBody": {
@@ -4308,6 +4315,15 @@
       "kind_schedule_create": "New schedule",
       "kind_schedule_update": "Schedule change",
       "kind_secret_save": "Secret",
+      "kind_owner_action": "Owner action",
+      "owner_action_notice": {
+        "attach_notice": "A pod there runs as {{user}} and can read and change that user's files."
+      },
+      "kind_owner_action_grant": "Allowed without asking",
+      "primary_owner_action_grant": "Allow",
+      "primary_owner_action_revoke": "Stop",
+      "primary_owner_action": "Allow",
+      "decline_owner_action": "Don't allow",
       "kind_setting_change": "Setting",
       "kind_template_update": "Agent template",
       "kind_template_mcp_server": "MCP server",
@@ -5384,6 +5400,14 @@
       "bots_made_hint": "The app can use these through the Crew API without a tick.",
       "bots_none": "You have no bots yet.",
       "bots_save": "Save bot access",
+      "owner_grants_title": "Allowed without asking",
+      "owner_grant_attach": "Attach machines matching {{glob}}",
+      "owner_grant_detach": "Detach hosts matching {{glob}}",
+      "owner_grant_detach_clean": "Detach hosts matching {{glob}} and delete their host-pods folder",
+      "owner_grant_mode": "Switch pods to {{modes}}",
+      "owner_grant_ends": "Ends {{date}}",
+      "owner_grant_uses": "Uses left: {{n}}",
+      "owner_grant_revoke": "Revoke",
       "bots_saved": "Saved.",
       "grants_reconsent_link_hosts": "Link hosts: lets the app's hover cards see links to these sites in chat messages.",
       "grants_reconsent_link_patterns": "Text patterns: lets the app's hover cards see chat text these patterns match.",
@@ -5475,7 +5499,8 @@
       "auto_update_follow_off": "Same as Installed app updates (off)",
       "auto_update_always": "Always",
       "auto_update_never": "Never",
-      "auto_update_save_failed": "Couldn't save the update setting for this app."
+      "auto_update_save_failed": "Couldn't save the update setting for this app.",
+      "owner_grant_for_app": "{{what}}, for {{app}}"
     },
     "appsPage": {
       "all_apps": "All apps",

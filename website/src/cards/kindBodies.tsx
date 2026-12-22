@@ -344,3 +344,22 @@ export function UserInputs({ fields, values, onChange, disabled }: {
 export function NoBody() {
   return null
 }
+
+/**
+ * The attach risk sentence of an `owner.action` card, in the dashboard's language. The
+ * gateway names the sentence by its stable id (`facts.notice_id`, `attach_engine`'s
+ * `ATTACH_NOTICE_ID`) and gives the remote user; the title keeps its English line. An id
+ * this build does not know shows nothing extra.
+ */
+export function OwnerActionNoticeBody({ card }: KindBodyProps) {
+  const facts = card.params.facts
+  if (!facts || typeof facts !== 'object') return null
+  const { notice_id: id, user } = facts as { notice_id?: unknown; user?: unknown }
+  if (typeof user !== 'string' || !user) return null
+  const values = { user }
+  const text = id === 'attach_notice'
+    ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
+    : ''
+  if (!text) return null
+  return <p className="m-0 py-2 text-[12px] leading-5" data-testid="owner-action-notice">{text}</p>
+}

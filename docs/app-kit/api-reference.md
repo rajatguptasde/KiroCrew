@@ -3113,6 +3113,85 @@ redaction first and is your own copy: changing it changes nothing the dashboard 
 Every call writes one Security Event Log row under your app, without the URL. There is
 no MCP tool for it.
 
+### Owner actions (`ctx.owner_actions`)
+
+Level 109. An owner action is something only the machine's owner may do: attach a
+machine, forget a host, lend this computer's sign-in to pods, restart the Gateway, or one
+of your app's own actions your manifest declares. Your agent tool asks for one by
+returning an envelope; Kiro Crew decides who may answer, asks the owner in the chat that
+called the tool (a card in a dashboard chat, the channel's own prompt on Telegram or
+Discord), performs the action as the owner and puts the outcome where the envelope was.
+Declare the kinds in [`ownerActions`](manifest-reference.md); a kind the owner did not
+approve is refused `kind_not_declared`.
+
+| Member | Returns | Notes |
+|---|---|---|
+| `ask(kind, args=None, *, wait=True)` | `dict` | `{"owner_action": {"kind", "args", "wait"}}`: return it from your tool, or as one key of a larger answer. Raises `ValueError` for a kind that is not an id, an argument named like a secret (`key`, `token`, `password`...) or an envelope over 4096 bytes. With `wait=False` the answer is `asked` at once |
+| `await grants()` | `list[dict]` | Your app's standing grants, `{"id", "kind", "scope", "uses_left", "created_at", "expires_at"}`. Read only: the owner makes and ends them |
+| `await call_of(request)` | `dict \| None` | For a route your `ownerActions.own` declares: the `owner_action` body of Kiro Crew's own call (`{"phase", "kind", "args", ...}`), `None` for any other request |
+
+The outcome your tool's caller reads:
+
+| `state` | Meaning |
+|---|---|
+| `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
+| `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
+| `declined` | The owner said no. Do not ask again in this turn |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id` |
+| `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
+| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
+
+`via` says how the yes was given: `card`, `channel:<name>`, `grant:<id>`, `mode:trust`,
+`mode:yolo`, or `tool` for a read with no question (`host.check`, `host.sign_in_code`).
+A live YOLO and an owner-set "Trust all tools" answer every owner action for the owner
+with no card, whatever its class, as they answer any confirm-only ask (both also for a
+sub-agent's call and the chat's background turns).
+No mode answers `pod_sign_in.set_key` (the owner types the key) or the creation of a
+standing grant. The core kinds, who answers each and what a grant may cover are in
+[owner-actions](../system-specs/modules/owner-actions.md#who-may-answer).
+
+`host.attached_for_others` (no arguments, no question, allowed by the same
+`=/api/hosts/attached` entry) answers the hosts your tools attached for another app,
+attached or since detached: `{"hosts": [{"job_id", "for_app", "destination", "label",
+"state", "detached_at"}]}`, `state` `attached` or `detached`. Read it to learn whether a
+detach happened rather than trusting an agent's word.
+
+`host.sign_in_code` takes `{job_id, renew?}`: with `renew: true` the host's sign-in starts
+again, as the page's "Show a new code" does, and the answer is the new code
+(`{"signin": {"url", "code", "shown_at"}, "renewed": true}`), or `renewed` with `code`
+`signin_starting` when the code is not up within 30 s: ask again without `renew`.
+
+`host.attach`, `host.detach` and `host.check` take an optional `for_app`: the host is for
+that installed app, which must hold the hosts grant. Your app needs the approved exact
+`permissions.api` entry `=/api/hosts/attached` for it; nothing else.
+
+Your own kind's route receives `POST` with `{"owner_action": {"phase": "check", "kind",
+"args"}}` before the owner is asked: answer `{"facts": {...}}` with the facts you declared
+(a string, or a list the card shows as at most 20 names and a count), or a 4xx with
+`{"code", "error"}` to refuse. On the owner's yes, timely or late, it receives `{"phase":
+"perform", "kind", "args", "facts", "request_id", "via"}`: do the action and answer its
+result (at most 4096 bytes kept). A late yes runs `check` again first and performs only on
+the same facts. A `backend.routes` handler tells this call from a page by `call_of`; a
+backend process by the signed principal kind `owner-action`.
+
+```python
+# backend.routes handlers, each (request, ctx).
+async def discard_tool(request, ctx):  # the agentTools route
+    body = await request.json()
+    worktree = body["arguments"]["worktree"]
+    return web.json_response(ctx.owner_actions.ask("worktree.discard", {"worktree": worktree}))
+
+async def discard_route(request, ctx):  # ownerActions.own[].route
+    call = await ctx.owner_actions.call_of(request)
+    if call is None:
+        return web.json_response({"code": "owner_action_only"}, status=403)
+    worktree = call["args"]["worktree"]
+    if call["phase"] == "check":
+        return web.json_response({"facts": {"worktree": worktree, "files": changed_files(worktree)}})
+    remove_worktree(worktree)
+    return web.json_response({"ok": True})
+```
+
 ### Remote hosts (`ctx.hosts`)
 
 Level 105. Remote hosts your app launches and removes through Kiro Crew's own cloud
@@ -3155,7 +3234,7 @@ async def add_host(ctx, profile):
 | `await list()` | `list[dict]` | Your hosts that are not removed, newest first, each as `status` shows it. A launch that failed and left nothing stays here with `status` `"failed"`, `live` false and its one-line `error`, until you remove it or a day after it ended; it counts against no limit. A failed launch that may have left a machine stays `live` and counts until you remove it |
 | `await launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True, sign_in=None)` | `dict` | Starts a host and returns it. *profile* is a profile in the owner's profile registry (`""` is its default) and *region* overrides the profile's region; *size_key* is one of the owner's `app_hosts.sizes`, *label* is one printable line of at most 80 characters, *ttl_hours* is at most `app_hosts.lifetime_hours` (the default). The launch runs in the background: poll `status`. With *skip_signin* `False` the host waits for the owner to sign it in to Kiro on its Remote Crew card; you see `awaiting_signin`, never the code. *sign_in* (level 108), when given, decides instead of *skip_signin*: `"skip"`, `"device_code"` (as `skip_signin=False`) or `"api_key"`, which signs the host in with the Kiro API key the owner saved on this computer, with no person in the loop. You never see the key. When the key does not land, the host still runs, its `signin` step reads `failed` and `error` says why |
 | `await status(job_id)` | `dict` | `{"job_id", "provider_id", "profile", "region", "size_key", "label", "status", "steps", "tag", "instance_id", "signin_skipped", "sign_in", "signed_in", "awaiting_owner_signin", "signin_waiting_since", "pod_key_sent", "created_at", "expires_at", "removed_at", "removing", "removal_requested_at", "removal_failures", "created_nothing", "counts_against_limit", "error_detail", "error_source", "forget_allowed_at", "live", "error", "pods", "pods_offered", "removal", "attach"}`. `profile` is always `""`: the names in the owner's registry are the owner's, even the default a launch with `""` used. `counts_against_limit` is false while the launch is still in preflight (nothing can exist yet) and once nothing is left; a host counts from its provision step on, and `limits()["live"]` counts those. `created_nothing` is true when the launch provably made nothing in the cloud (it failed before its create call, or that call was refused); such a host is not live, counts against nothing and `remove` drops it at once. A host whose launch failed after the cloud accepted it keeps counting until `remove` succeeds or the owner forgets it; `forget_allowed_at` is the time from which the owner may (`0` while not). `status` is `pending`, `running`, `awaiting_signin`, `done`, `failed` or `cancelled`; `steps` is `[{"key", "label", "state"}]`; `live` is false once nothing is left running; `error` is one line and `error_detail` the whole text AWS gave, both redacted, with the account id, who signed in (an assumed role's session name, an IAM user's or a federated user's name) and a secret key's shape masked (`""` when there is none). `error_source` says which failure they carry: `"removal"` while a removal of the host has failed and the host is not yet confirmed gone (the reason to show under a failed removal), else `"launch"` for the launch's own error, or `""`. From level 108 it also carries `sign_in` (`"skip"`, `"device_code"` or `"api_key"`: how the launch signs the host in), `signed_in` (whether the host is signed in to Kiro, whichever way), `awaiting_owner_signin` (the launch waits for the owner to approve a device code) with `signin_waiting_since` (when that code was shown, `0` when none waits), and `pod_key_sent` (the host saved the pods' key that went along with the `api_key` sign-in and set its `pods.sign_in` to `api_key`; it does not say a pod is signed in, since a pod built from older code than the host's can still boot signed out); never a credential. `pods` names your pods there and `pods_offered` is its lane's `pods` (level 106). `removal` is `"detach"` for an attached host and `"delete"` for a launch; `attach` is `false` for a launch, else `{"port", "remote_user", "hostname", "host_key_checked", "via_proxy", "attached_at", "preflight"}` with the preflight's `driver` and `driver_reason` (level 107); an attached host has no `steps` |
-| `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 107) |
+| `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 107); from level 109 its answer also carries the detach's `left_behind` (one sentence on what stays on the host, such as "Nothing was made on the host: this product never reached it."), `pods_stopped`, `pods_left` and `cleaned` |
 
 A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing started, its
 `code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`, `"invalid_argument"`,
@@ -5980,6 +6059,7 @@ The gateway assigns the first kind that matches:
 |---|---|---|
 | `agent-tool` | Internal authentication granted the call. MCP tools, agents, subagents and crons reach admitted gateway routes this way. | empty |
 | `app-token` | The caller authenticated with an app token. | empty |
+| `owner-action` | Kiro Crew itself calls a route your [`ownerActions.own`](manifest-reference.md) declares, because the owner said yes. Signed on every such call, with or without `backend.signedPrincipal`, and never for a request the proxy forwards. | empty |
 | `owner-session` | A dashboard session cookie authenticated the request, the request is not a `?token=` link exchange, and the caller is the dashboard owner. The owner of a personal Crew reaching it through the Kiro relay is this kind too. | the owner's user id |
 | `none` | Any other request, such as a `?token=` link exchange or an authenticated non-owner. | empty |
 

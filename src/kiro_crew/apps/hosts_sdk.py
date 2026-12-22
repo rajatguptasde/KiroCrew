@@ -339,14 +339,15 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
     ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice"}``: the one
-    line the page shows before the owner confirms, with ``{user}`` the ``remote_user`` the
-    attach route answers; such a lane has no sizes. ``removal`` names what removing one of
+    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice",
+    "notice_id"}``: the one line the page shows before the owner confirms, with ``{user}``
+    the ``remote_user`` the attach route answers, and its id, under which a page translates
+    it; such a lane has no sizes. ``removal`` names what removing one of
     its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
     lanes in this repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE
+    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_NOTICE_ID
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
@@ -363,7 +364,7 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
         "default_size": sizes[0] if sizes else "",
-        "attach": {"notice": ATTACH_NOTICE} if attaches else False,
+        "attach": ({"notice": ATTACH_NOTICE, "notice_id": ATTACH_NOTICE_ID} if attaches else False),
         "removal": "detach" if attaches else "delete",
     }
 
@@ -1050,7 +1051,10 @@ class AppHostsSDK:
         A launch still running is cancelled (its rollback deletes what it made); a host
         that runs is deleted. The answer's ``removing`` is true while the lane has not yet
         confirmed it gone (an EC2 delete takes minutes): the lifetime sweep finishes it.
-        Removing a host already removed answers it again. Raises :class:`AppHostRefused`
+        Removing a host already removed answers it again. Removing an attached host
+        detaches it: the answer's ``removal`` is ``"detach"`` and it also carries the detach's
+        ``left_behind`` (core's sentence on what stays on the host), ``pods_stopped``,
+        ``pods_left`` and ``cleaned``. Raises :class:`AppHostRefused`
         for a host this app did not launch, and :class:`AppHostFailed` when the lane's
         teardown did not remove it; the host then stays live and the sweep retries it.
         """
@@ -1078,9 +1082,14 @@ class AppHostsSDK:
             def _allowed(_removed: Any) -> None:
                 row.outcome = "allowed"
 
-            updated = await self._to_the_end(remove_host(state, job, row), row, _allowed)
+            updated, detached = await self._to_the_end(
+                remove_host_facts(state, job, row), row, _allowed
+            )
             _allowed(updated)
-            return await asyncio.to_thread(host_view, updated)
+            view = await asyncio.to_thread(host_view, updated)
+            # A detach's own facts, so the tool can say what stayed on the host.
+            view.update({k: detached[k] for k in DETACH_FACTS if k in detached})
+            return view
         except AppHostRefused:
             raise
         except AppHostFailed:
@@ -1387,6 +1396,22 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
     if checks and accepted_for_at_least(checks) >= REMOVAL_CONFIRM_GRACE_SECS:
         return False
     return None
+
+
+#: What a detach adds to :meth:`AppHostsSDK.remove`'s answer for an attached host.
+DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned")
+
+
+async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[str, Any]]:
+    """:func:`remove_host`, plus a detach's facts (``left_behind`` and the rest) for an
+    attached host that was still attached; ``{}`` for every other host."""
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    if not job.removed_at and is_attached(job):
+        from kiro_crew.apps.hosts_attach import detach
+
+        return await detach(state, job, clean=False)
+    return await remove_host(state, job, row), {}
 
 
 async def remove_host(state: Any, job: Any, row: _Row) -> Any:

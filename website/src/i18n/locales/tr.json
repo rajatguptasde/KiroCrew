@@ -2466,6 +2466,13 @@
       "types": {
         "built_in": "Yerleşik",
         "kirocrew_registry": "{{productName}} kayıt defteri"
+      },
+      "ownerActions": {
+        "heading": "Araçlarının senden isteyebilecekleri",
+        "risk_low": "Düşük risk; “Tüm araçlara güven” ve YOLO yanıtlar",
+        "risk_high": "Yüksek risk; “Tüm araçlara güven” ve YOLO yanıtlar",
+        "risk_owner_types": "Sen yazarsın; hiçbir mod yanıtlamaz",
+        "risk_no_question": "Soru sorulmaz"
       }
     },
     "artifactBody": {
@@ -3092,6 +3099,15 @@
       "kind_schedule_create": "Yeni zamanlama",
       "kind_schedule_update": "Zamanlama değişikliği",
       "kind_secret_save": "Gizli bilgi",
+      "kind_owner_action": "Sahip işlemi",
+      "owner_action_notice": {
+        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir."
+      },
+      "kind_owner_action_grant": "Sormadan izinli",
+      "primary_owner_action_grant": "İzin ver",
+      "primary_owner_action_revoke": "Durdur",
+      "primary_owner_action": "İzin ver",
+      "decline_owner_action": "İzin verme",
       "kind_setting_change": "Ayar",
       "kind_template_mcp_server": "MCP sunucusu",
       "kind_template_update": "Ajan şablonu",
@@ -9882,6 +9898,14 @@
       "bots_made_title": "Bu uygulamanın oluşturdukları",
       "bots_made_hint": "Uygulama bunları işaret gerekmeden Crew API üzerinden kullanabilir.",
       "bots_save": "Bot erişimini kaydet",
+      "owner_grants_title": "Sormadan izinli",
+      "owner_grant_attach": "{{glob}} ile eşleşen makineleri bağlama",
+      "owner_grant_detach": "{{glob}} ile eşleşen sunucuları ayırma",
+      "owner_grant_detach_clean": "{{glob}} ile eşleşen sunucuları ayırıp host-pods klasörlerini silme",
+      "owner_grant_mode": "Podları {{modes}} olarak değiştirme",
+      "owner_grant_ends": "Bitiş: {{date}}",
+      "owner_grant_uses": "Kalan kullanım: {{n}}",
+      "owner_grant_revoke": "Geri al",
       "bots_saved": "Kaydedildi.",
       "bots_scope_crew_api": "Crew API aracılığıyla burada işaretlediğiniz Bot'ları kullanabilir: kapsamlarının izin verdiği ölçüde onlara iş verip yanıtlarını okuyabilir ya da durumlarını, hedeflerini ve raporlarını görebilir.",
       "bots_scope_read": "İşaretlediğiniz botları görür: ad, açıklama, meşgul veya boşta, hedefler ve ilerleme. Sohbetlerini, brifinglerini veya kurallarını asla görmez.",
@@ -10102,7 +10126,8 @@
       "webhook_source_desc": "Dış hizmetlerden gelen istekleri kabul eder ve bir istek iş başlatabilir.",
       "webhook_source_id": "İlke adı",
       "websocket_events": "WebSocket Olayları",
-      "worker_auto_approve_desc": "Kendi başlattığı arka plan oturumlarındaki araç çağrılarını onaylayabilir, sohbetlerinizdekileri asla onaylayamaz. Her yetkinin süresi dolar, her yetki denetlenir ve uygulama kapatıldığında sona erer."
+      "worker_auto_approve_desc": "Kendi başlattığı arka plan oturumlarındaki araç çağrılarını onaylayabilir, sohbetlerinizdekileri asla onaylayamaz. Her yetkinin süresi dolar, her yetki denetlenir ve uygulama kapatıldığında sona erer.",
+      "owner_grant_for_app": "{{what}}, {{app}} için"
     },
     "appDetailStartup": {
       "approve": "Terminalde onayla veya yeniden onayla",

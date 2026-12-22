@@ -32,6 +32,9 @@ channel opened or steered, or on one that reads the end of a workflow run channe
 started. A card that may be answered neither way still shows: an organisation's web
 ``ask`` (``_no_auto_approve``).
 
+An **owner action** an app's tool asks for (``owner_actions``) is answered as an override
+card at the ``approve_for_me`` stop, through :func:`owner_action_answered_by`.
+
 Which mode answers an override card is the rule's own scope stop
 (:mod:`kiro_crew.security.deny_scope`): the rule applies, and its card shows, in
 every mode from Normal up to its stop; a mode above the stop answers it.
@@ -186,6 +189,27 @@ def override_answered_by(
     if kept and session_approvals.covers(slot, session_approvals.deny_kind(key)):
         return ANSWERED_BY_SESSION
     return ""
+
+
+#: The key an owner action is judged under in :func:`override_answered_by`: an ask that
+#: is no deny rule, so no rule's own stop or held set applies to it.
+OWNER_ACTION_KEY = "owner-action"
+#: Its stop: the card shows in Normal, Reads and "Approve for me", which answer no
+#: confirm-only ask either; "Trust all tools" and a live YOLO answer it.
+OWNER_ACTION_STOP = deny_scope.STOP_APPROVE_FOR_ME
+
+
+def owner_action_answered_by(state: Any, slot: Any, turn: Any, event: Any) -> str:
+    """The mode that answers an owner action an app's tool asked for, or ``""``.
+
+    The same answer :func:`override_answered_by` gives a refusal at
+    :data:`OWNER_ACTION_STOP`, through that one function: a live YOLO or the chat's own
+    owner-set "Trust all tools" for every call whose ask follows the chat's mode (a
+    sub-agent's and a background turn's too), and nothing on a card's turn, a Bot's job turn, a turn the owner did not send,
+    a chat no person drives or a turn reading a channel run's end. *event* says whose
+    call it is (``child_calls_marked``, ``sub_session_id``, ``native_child_call``).
+    """
+    return override_answered_by(state, slot, turn, OWNER_ACTION_KEY, event, stop=OWNER_ACTION_STOP)
 
 
 #: The card field marking a waiting card a live YOLO would not have drawn: a
