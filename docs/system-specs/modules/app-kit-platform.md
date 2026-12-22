@@ -15083,7 +15083,12 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   Since level 107, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
   `removal` is `"detach"` on a lane that attaches, else `"delete"`; each host view carries
   `removal` too and `attach` (`False`, or `{port, remote_user, hostname, host_key_checked,
-  via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`). Each key is one the lanes in this repository fill; a key
+  via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`). Since level 110 the
+  lane row's `attach` also carries `key_notice` (`attach_engine.ATTACH_KEY_NOTICE`, the
+  line while pods sign in with the key saved for them) with `notice_id` and
+  `key_notice_id`, and the host view's `attach` also carries `key_acknowledged`,
+  `key_delivered`, `key_remove_pending` and `key_remove_error` (the pods' key on an
+  attached host is `apps/host_pods_key.py`, [cloud](cloud.md) **Sign-in**). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
   `LaunchJob.app_pods`, written under the launch lock; every verb but `up` refuses another
   name (`unknown_pod`). Every `remove_host` pass on a host that may still run (the app's `remove`

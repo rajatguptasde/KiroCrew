@@ -7869,7 +7869,8 @@
       "kind_secret_save": "Segredo",
       "kind_owner_action": "Ação do proprietário",
       "owner_action_notice": {
-        "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário."
+        "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário.",
+        "attach_key_notice": "Um pod ali roda como {{user}}, pode ler e alterar os arquivos desse usuário e recebe a chave de API do Kiro dos pods."
       },
       "kind_owner_action_grant": "Permitido sem perguntar",
       "primary_owner_action_grant": "Permitir",

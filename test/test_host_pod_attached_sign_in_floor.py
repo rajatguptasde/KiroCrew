@@ -9,19 +9,19 @@ exported for their own services). A pod there boots from one of two runners:
 * ``unit``: a ``systemd --user`` unit, once lingering is on, which boots with the user
   manager's environment: the machine user's real ``HOME`` and whatever that manager holds.
 
-The host job passes every ``pod up`` on an attached host ``--sign-in none``
-(``host_pod_job.CONFINED_SIGN_IN``), which the pod CLI records as ``SIGN_IN='none'`` in the
-pod's env file in the confined data home. The boot runs the real sign-in path
-(``pod_sign_in.resolve``, ``build_pod_env``, ``apply_to_env``) with ``HOST_HOME`` that data
-home, as ``pod up`` records it there. What is pinned: in both runners the pod gets no key of
-the machine user's; and the control that makes the flag necessary: with no ``SIGN_IN``
-recorded, a unit pod passes the user manager's ``KIRO_API_KEY`` straight to its gateway.
+The boot runs the real sign-in path (``pod_sign_in.resolve``, ``build_pod_env``,
+``apply_to_env``) with ``HOST_HOME`` the pods' confined data home, as ``pod up`` records it
+there. What is pinned: in both runners the pod gets no key of the machine user's when no
+key was ever carried and after a ``key_remove``, because the host job records ``none`` for
+every pod on an attached host that has no delivered key (``host_pod_job_key``); and the
+control that makes that necessary: under ``host`` (or ``api_key`` with no key saved), a unit
+pod passes the user manager's ``KIRO_API_KEY`` straight to its gateway.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 
 from kiro_crew import pod_host_sign_in
 from kiro_crew.cloud import host_pod_job as job_mod
+from kiro_crew.cloud import host_pod_job_key as job_key
 from kiro_crew.config.loader_credentials import CRED_KIRO_API_KEY, CRED_POD_KIRO_API_KEY
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import sign_in as pod_sign_in
@@ -44,6 +45,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane
 
 MACHINE_KEY = "ksk_" + synth(40, seed=41)
 MACHINE_POD_KEY = "ksk_" + synth(40, seed=43)
+CARRIED_KEY = "ksk_" + synth(40, seed=47)
 POD = "fix-login"
 RUNNERS = ("detached", "unit")
 
@@ -70,7 +72,7 @@ def _boot_env(runner: str, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv(CRED_KIRO_API_KEY, MACHINE_KEY)
     else:
-        # The confined job's environment (``host_pod_job_env.confined``).
+        # The confined job's environment (``detached.child_env`` copies its HOME).
         monkeypatch.setenv("HOME", str(home / "kirocrew-host-pods" / "home"))
         monkeypatch.delenv(CRED_KIRO_API_KEY, raising=False)
 
@@ -85,36 +87,61 @@ def _boot(home: Path, env_data: dict[str, str], tmp_path: Path) -> tuple[str, di
     return sign_in.mode, env
 
 
+def _carry(crew: Path) -> None:
+    """What a delivered pack leaves in the pods' data home (``host_pod_key.py open``)."""
+    assert job_key.save_key(str(crew), CARRIED_KEY) == ""
+
+
 def _no_machine_key(env: dict[str, str]) -> None:
     text = json.dumps(env)
     assert MACHINE_KEY not in text and MACHINE_POD_KEY not in text
     assert CRED_KIRO_API_KEY not in env
 
 
-def _recorded(flag: str) -> dict[str, str]:
-    """What ``pod up --sign-in <flag>`` writes into the pod's env file (``pod/cli.py``)."""
-    updates, _notes = pod_sign_in.from_cli(argparse.Namespace(sign_in=flag))
-    return updates
-
-
 @pytest.mark.parametrize("runner", RUNNERS)
-def test_a_pod_on_an_attached_host_starts_signed_out(runner, tmp_path, monkeypatch) -> None:
+def test_no_key_ever_carried_starts_the_pod_signed_out(runner, tmp_path, monkeypatch) -> None:
     home = _machine(tmp_path)
     _boot_env(runner, home, monkeypatch)
-    mode, env = _boot(home, _recorded(job_mod.CONFINED_SIGN_IN), tmp_path)
+    mode, env = _boot(home, {pod_sign_in.SIGN_IN_KEY: job_key.SIGNED_OUT}, tmp_path)
     assert mode == pod_sign_in.MODE_NONE
     _no_machine_key(env)
 
 
-def test_without_the_flag_a_unit_pod_would_take_the_user_managers_key(
-    tmp_path, monkeypatch
-) -> None:
-    """Why the job passes ``none``: with nothing recorded (or ``host``) the boot changes
-    nothing in its environment, and a unit boots with the user manager's, so the machine
-    user's own key would sign it in."""
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_after_a_removal_the_pod_starts_signed_out(runner, tmp_path, monkeypatch) -> None:
+    home = _machine(tmp_path)
+    crew = home / "kirocrew-host-pods" / "crew"
+    _carry(crew)
+    _boot_env(runner, home, monkeypatch)
+    mode, env = _boot(home, {pod_sign_in.SIGN_IN_KEY: "api_key"}, tmp_path)
+    assert mode == pod_sign_in.MODE_API_KEY and env[CRED_KIRO_API_KEY] == CARRIED_KEY
+    # The removal: the key line goes, and every pod of the job records the signed-out mode.
+    monkeypatch.setattr(job_mod, "ROOT", str(home / "kirocrew-host-pods"))
+    monkeypatch.setenv("KCHP_CONFINE", "1")
+    monkeypatch.setenv("KCHP_LOGIN_PATH", "")
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    job_mod.write_state(POD, phase="up")
+    pods = crew / "pods"
+    pods.mkdir(parents=True, exist_ok=True)
+    (pods / f"{POD}.env").write_text(f"PORT='7811'\n{pod_sign_in.SIGN_IN_KEY}='api_key'\n")
+    assert job_key.remove(job_mod) == {"removed": True, "key_saved": False}
+    recorded = rt._parse_env_text((pods / f"{POD}.env").read_text(encoding="utf-8"))
+    assert recorded == {"PORT": "7811", pod_sign_in.SIGN_IN_KEY: job_key.SIGNED_OUT}
+    _boot_env(runner, home, monkeypatch)
+    mode, env = _boot(home, recorded, tmp_path)
+    assert mode == pod_sign_in.MODE_NONE
+    _no_machine_key(env)
+    assert CARRIED_KEY not in json.dumps(env)
+
+
+def test_under_host_a_unit_pod_would_take_the_user_managers_key(tmp_path, monkeypatch) -> None:
+    """Why the job records ``none``: ``host`` changes nothing in the boot's environment, and
+    a unit boots with the user manager's, so the machine user's own key would sign it in."""
     home = _machine(tmp_path)
     _boot_env("unit", home, monkeypatch)
     mode, env = _boot(home, {}, tmp_path)
+    assert mode == pod_sign_in.MODE_HOST and env[CRED_KIRO_API_KEY] == MACHINE_KEY
+    mode, env = _boot(home, {pod_sign_in.SIGN_IN_KEY: "api_key"}, tmp_path)
     assert mode == pod_sign_in.MODE_HOST and env[CRED_KIRO_API_KEY] == MACHINE_KEY
 
 
@@ -145,13 +172,18 @@ def _up_argv(host_job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     return up
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
-def test_every_up_on_an_attached_host_passes_sign_in_none(
-    runner, host_job, monkeypatch, tmp_path
+def test_an_up_on_an_attached_host_records_none_without_a_delivered_key(
+    host_job, monkeypatch, tmp_path
 ) -> None:
-    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached" if runner == "detached" else "systemd")
     up = _up_argv(host_job, monkeypatch, tmp_path)
-    assert up[up.index("--sign-in") + 1] == job_mod.CONFINED_SIGN_IN == "none"
+    assert up[up.index("--sign-in") + 1] == "none"
+
+
+def test_an_up_with_the_key_delivered_records_api_key(host_job, monkeypatch, tmp_path) -> None:
+    _carry(Path(job_key.crew_dir(host_job)))
+    host_job.write_state(POD, key_state=job_key.DELIVERED)
+    up = _up_argv(host_job, monkeypatch, tmp_path)
+    assert up[up.index("--sign-in") + 1] == "api-key"
 
 
 def test_a_launched_host_passes_no_sign_in(host_job, monkeypatch, tmp_path) -> None:
@@ -176,7 +208,8 @@ def test_an_installed_driver_without_sign_in_is_not_used_on_an_attached_host(
     assert "--sign-in" not in host_job.able("/opt/kirocrew", "detached")
 
 
-def test_the_flag_is_the_pod_clis_signed_out_mode() -> None:
-    assert job_mod.CONFINED_SIGN_IN in pod_sign_in.CLI_CHOICES
-    assert pod_sign_in.mode_from_flag(job_mod.CONFINED_SIGN_IN) == pod_sign_in.MODE_NONE
-    assert _recorded(job_mod.CONFINED_SIGN_IN) == {pod_sign_in.SIGN_IN_KEY: "none"}
+def test_the_flags_are_the_pod_clis_own() -> None:
+    assert job_key.SIGNED_OUT == pod_sign_in.MODE_NONE
+    assert {job_key.SIGN_IN_FLAG_KEY, job_key.SIGN_IN_FLAG_NONE} <= set(pod_sign_in.CLI_CHOICES)
+    assert pod_sign_in.mode_from_flag(job_key.SIGN_IN_FLAG_KEY) == pod_sign_in.MODE_API_KEY
+    assert os.path.basename(job_key.POD_ENV_DIR) == "pods"

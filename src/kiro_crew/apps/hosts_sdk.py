@@ -340,14 +340,21 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
     ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
     for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice",
-    "notice_id"}``: the one line the page shows before the owner confirms, with ``{user}``
-    the ``remote_user`` the attach route answers, and its id, under which a page translates
-    it; such a lane has no sizes. ``removal`` names what removing one of
+    "key_notice", "notice_id", "key_notice_id"}``: the one line the page shows before the
+    owner confirms, with ``{user}`` the ``remote_user`` the attach route answers, and that
+    line while pods sign in with the key saved for them (the route answers which applies,
+    with its ``notice_id``), and their ids, under which a page translates them; such a lane
+    has no sizes. ``removal`` names what removing one of
     its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
     lanes in this repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_NOTICE_ID
+    from kiro_crew.cloud.attach_engine import (
+        ATTACH_KEY_NOTICE,
+        ATTACH_KEY_NOTICE_ID,
+        ATTACH_NOTICE,
+        ATTACH_NOTICE_ID,
+    )
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
@@ -364,7 +371,16 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
         "default_size": sizes[0] if sizes else "",
-        "attach": ({"notice": ATTACH_NOTICE, "notice_id": ATTACH_NOTICE_ID} if attaches else False),
+        "attach": (
+            {
+                "notice": ATTACH_NOTICE,
+                "key_notice": ATTACH_KEY_NOTICE,
+                "notice_id": ATTACH_NOTICE_ID,
+                "key_notice_id": ATTACH_KEY_NOTICE_ID,
+            }
+            if attaches
+            else False
+        ),
         "removal": "detach" if attaches else "delete",
     }
 
@@ -527,7 +543,10 @@ def _attach_view(job: Any) -> dict[str, Any]:
     (``0``: the owner's ssh configuration's),
     ``remote_user`` and ``hostname`` as ``ssh -G`` resolved them, ``host_key_checked``,
     ``via_proxy``, ``attached_at`` and the last ``preflight`` (with ``driver`` and
-    ``driver_reason``), ``{}`` before the first."""
+    ``driver_reason``), ``{}`` before the first; and the pods' key there
+    (``host_pods_key.view``): ``key_acknowledged``, ``key_delivered``,
+    ``key_remove_pending`` and ``key_remove_error``."""
+    from kiro_crew.apps.host_pods_key import view as key_view
     from kiro_crew.cloud.attach_engine import attach_port
 
     facts = getattr(job, "attach", None) or {}
@@ -541,6 +560,7 @@ def _attach_view(job: Any) -> dict[str, Any]:
         "via_proxy": facts.get("via_proxy") is True,
         "attached_at": facts.get("attached_at") or 0,
         "preflight": dict(preflight) if isinstance(preflight, dict) else {},
+        **key_view(job),
     }
 
 
@@ -1054,7 +1074,8 @@ class AppHostsSDK:
         Removing a host already removed answers it again. Removing an attached host
         detaches it: the answer's ``removal`` is ``"detach"`` and it also carries the detach's
         ``left_behind`` (core's sentence on what stays on the host), ``pods_stopped``,
-        ``pods_left`` and ``cleaned``. Raises :class:`AppHostRefused`
+        ``pods_left``, ``cleaned`` and ``key_left`` (the pods' Kiro API key may still be
+        there). Raises :class:`AppHostRefused`
         for a host this app did not launch, and :class:`AppHostFailed` when the lane's
         teardown did not remove it; the host then stays live and the sweep retries it.
         """
@@ -1399,7 +1420,7 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
 
 
 #: What a detach adds to :meth:`AppHostsSDK.remove`'s answer for an attached host.
-DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned")
+DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned", "key_left")
 
 
 async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[str, Any]]:

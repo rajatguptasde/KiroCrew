@@ -4317,7 +4317,8 @@
       "kind_secret_save": "Secret",
       "kind_owner_action": "Owner action",
       "owner_action_notice": {
-        "attach_notice": "A pod there runs as {{user}} and can read and change that user's files."
+        "attach_notice": "A pod there runs as {{user}} and can read and change that user's files.",
+        "attach_key_notice": "A pod there runs as {{user}}, can read and change that user's files, and receives the pods' Kiro API key."
       },
       "kind_owner_action_grant": "Allowed without asking",
       "primary_owner_action_grant": "Allow",

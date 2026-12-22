@@ -289,11 +289,20 @@ def test_a_lane_row_carries_its_descriptor_facts() -> None:
 
 
 def test_an_attaching_lane_row_says_attach_detach_and_no_sizes() -> None:
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_REMOTE_PROVISIONER
+    from kiro_crew.cloud.attach_engine import (
+        ATTACH_KEY_NOTICE,
+        ATTACH_NOTICE,
+        ATTACH_REMOTE_PROVISIONER,
+    )
 
     row = hosts.lane_row(ATTACH_REMOTE_PROVISIONER, ["light", "balanced"])
-    assert row["attach"] == {"notice": ATTACH_NOTICE, "notice_id": "attach_notice"}
-    assert "{user}" in ATTACH_NOTICE
+    assert row["attach"] == {
+        "notice": ATTACH_NOTICE,
+        "key_notice": ATTACH_KEY_NOTICE,
+        "notice_id": "attach_notice",
+        "key_notice_id": "attach_key_notice",
+    }
+    assert "{user}" in ATTACH_NOTICE and "{user}" in ATTACH_KEY_NOTICE
     assert row["removal"] == "detach" and row["bills"] is False
     assert row["sizes"] == [] and row["default_size"] == ""
     assert row["pods"] == {"send": True, "open": True}

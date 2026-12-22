@@ -8006,7 +8006,8 @@
       "kind_secret_save": "Секрет",
       "kind_owner_action": "Действие владельца",
       "owner_action_notice": {
-        "attach_notice": "Pod там работает от имени {{user}} и может читать и изменять файлы этого пользователя."
+        "attach_notice": "Pod там работает от имени {{user}} и может читать и изменять файлы этого пользователя.",
+        "attach_key_notice": "Pod там работает от имени {{user}}, может читать и изменять файлы этого пользователя и получает ключ Kiro API для pod."
       },
       "kind_owner_action_grant": "Разрешено без вопроса",
       "primary_owner_action_grant": "Разрешить",

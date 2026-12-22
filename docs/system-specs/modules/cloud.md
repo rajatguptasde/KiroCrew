@@ -1829,21 +1829,97 @@ that was never reached) is refused `host_cannot_run_pods` with the preflight's `
 sentences before anything is built or sent; the owner fixes the host and presses Check.
 
 **Sign-in.** A pod on an attached host never reads the machine's own sign-in: its product
-home is inside the folder and an inherited key is dropped (above). That alone does not
-cover a pod run as a `systemd --user` unit (lingering on): the unit boots with the user
-manager's environment, the machine user's real `HOME` and any `KIRO_API_KEY` that manager
-holds, and the pod CLI's default sign-in (`host`) changes nothing in it. So every
-`pod up` on an attached host passes `--sign-in none` (`host_pod_job.CONFINED_SIGN_IN`),
-which the pod CLI records as `SIGN_IN='none'` in the pod's env file in the confined data
-home; the boot then drops every Kiro key from the pod gateway's environment under either
-runner. An installed driver whose `pod up` lacks `--sign-in` is not used there
-(`CONFINED_UP_OPTIONS`); a sent checkout whose CLI lacks it fails the `up` rather than
-boot the pod. `test/test_host_pod_attached_sign_in_floor.py` boots both runners against a
-machine user with a sign-in of their own. No pod key is carried
-there, so it starts signed out, and every `up` answer on an attached host says so
-(`key_delivered: false`, `sign_in_code: "pod_key_not_carried"`, `sign_in_note`) instead of
-reading as a launched host's pod. A launched host's pods read that host's own Kiro Crew,
-which its launch set up.
+home is inside the folder and an inherited key is dropped (above). A launched host's pods
+read that host's own Kiro Crew, which its launch set up. On an attached host the pod signs
+in only with the Kiro API key saved for pods, carried by `apps/host_pods_key.py`, and only
+when all three hold at the `up`: pods sign in with that key (`pods.sign_in` is `api_key`
+and a key is saved), the owner acknowledged the key sentence for that host
+(`attach.key_acknowledged`, below), and the host is attached.
+
+- **The two sentences.** `attach_engine.ATTACH_NOTICE`: "A pod there runs as {user} and
+  can read and change that user's files." While pods sign in with the key,
+  `ATTACH_KEY_NOTICE` instead: "A pod there runs as {user}, can read and change that
+  user's files, and receives the pods' Kiro API key." The attach route's
+  `not_acknowledged` answer, the owner action's card (`request_kinds._line_attach`, with
+  the mode as the fact `key`) and `providers()` (`attach.key_notice`) use the same words.
+  Each has a stable id, `attach_notice` and `attach_key_notice` (`ATTACH_NOTICE_ID`,
+  `ATTACH_KEY_NOTICE_ID`): every answer that carries `notice` (the English sentence) also
+  carries `notice_id` and `notice_params` (`{"user"}`), `providers()` carries `notice_id`
+  and `key_notice_id`, and the owner action card's facts carry `notice_id`. Core has no
+  catalogue for owner-facing text, so a page renders the sentence in the owner's language
+  from its own catalogue under that id (the dashboard's is
+  `components.changeCards.owner_action_notice.<id>`, which the `owner.action` card shows).
+- **The acknowledgment.** An attach records `key_acknowledged: true` only while pods sign
+  in with the key, when its `notice_id` argument is that sentence's id (the words are never
+  compared, so the sentence may be shown in any language; a wrong or missing id does not
+  count), and when its
+  question was answered for the owner (`Actor.answered_for_this`: the owner on a page, a
+  card or a channel, or the chat's approval mode, as the standing approval-mode rule lets
+  a live YOLO and an owner-set Trust answer every confirm; never a standing grant or a
+  question-free read). A host attached otherwise gets it from `host.check` with
+  `acknowledged: true` (page route and owner action; as an action it is a `high` approval
+  whose card carries the sentence, `RequestKind.asks`, so a mode answers it where
+  `grant_answers.owner_action_answered_by` says and the audit row reads
+  `via=mode:<mode>`): without the sentence's id it answers 400 `not_acknowledged` with
+  `notice`, `notice_id` and `notice_params`; while pods do not use the key it is refused 409 `pod_key_not_used`; for any
+  other answer 403 `owner_must_read`. An app token, a page that is not the owner's own
+  session and a turn the decider does not answer never reach it.
+  A plain check never sets it.
+- **The hand-over.** The `up` starts the host job with `start`'s eleventh argument `key`.
+  Once the pod driver is chosen and before `kirocrew pod up`, the job waits in the phase
+  `key_wait` (`host_pod_job_key.wait`, at most 90 s, `PHASE_SECS["key_wait"]`): the
+  driver's own Python (the installed launcher's, or the bootstrap venv's; it has
+  `cryptography`) runs `host_pod_key.py receive`, which keeps the private half in
+  `pods/NAME/key.private` (0600), and `status` answers `key_run` (32 hex) and `key_public`.
+  The gateway's delivery task (`host_pods_key.start_delivery`, reading `status` every 10 s,
+  restarted by an app's `status` that sees `key_wait`) checks the three again, seals
+  `api_key_seal.pod_pack` (the pod key alone, no engine key, bound to that run, that pod and
+  that public key) and sends it with the verb `key NAME RUN`, whose pack is the script's
+  heredoc, the job's standard input, never an argument. Under the host-wide `key.lock` the
+  job refuses `key_not_waiting` unless this pod waits in that run; `host_pod_key.py open`
+  deletes the private half first, opens the pack, refuses `key_pack_refused` for another
+  run, pod or key, and writes `POD_KIRO_API_KEY` into `<folder>/crew/.env` and
+  `pods.sign_in: api_key` into `<folder>/crew/config.json` (0600, no symlink, the
+  `KIROCREW_HOME` the pod CLI reads). A replay finds no private half. A wait nobody
+  answers ends `key_wait_timed_out`; a host that is not attached `key_not_confined`; no
+  usable Python `key_python_unusable`: in each the pod goes up signed out. The key files
+  (`host_pod_job_key.py`, `api_key_seal.py`, `host_pod_key.py`) travel only in the attach
+  lane's scripts (`SshPodTransport.job_files`), so a launched host's script is unchanged.
+- **Signed out otherwise.** `host` changes nothing in a pod boot's environment, and a pod
+  run as a `systemd --user` unit (lingering on) boots with the user manager's environment:
+  the machine user's real `HOME` and any `KIRO_API_KEY` that manager holds; an `api_key`
+  pod with no key saved falls back to `host`. So every `pod up` on an attached host passes
+  `--sign-in` (`host_pod_job_key.up_sign_in`): `api-key` only when this pod's wait
+  delivered a key that is still saved, else `none`, with the key lock held shared across
+  the call. An installed driver whose `pod up` lacks `--sign-in` is not used there (the
+  bootstrap is). `test/test_host_pod_attached_sign_in_floor.py` boots both runners
+  against a machine user with a key of their own, with no key ever carried and after a
+  removal.
+- **What the app reads.** The `up` answer carries `key_delivered: false` and
+  `sign_in_code`/`sign_in_note`: `pod_key_pending` when the key goes, `pod_key_not_carried`
+  when pods do not use it (or the pod was already running without it),
+  `pod_key_not_acknowledged` with a note that names `host.check` with
+  `acknowledged: true`. `status` on an attached host carries `key_delivered` (`true` once
+  the key arrived), `sign_in_code`, `sign_in_note` and, when it did not arrive, `key_error`
+  (`key_wait_timed_out`, `key_pack_refused`, ...). The host view's `attach` carries
+  `key_acknowledged`, `key_delivered`, `key_remove_pending` and `key_remove_error`, so the
+  owner's `GET /api/hosts/attached` list shows them too.
+- **Removal.** A pod sign-in change that leaves no key to send (a mode other than
+  `api_key`, the key removed) is never refused for the hosts: once saved,
+  `host_pods_key.after_sign_in_change` marks every attached host that may hold the key
+  `key_remove_pending` and runs the verb `key_remove` on them at once (the line goes, an
+  `api_key` mode goes back to `host`, every pod of the job records `SIGN_IN='none'` in
+  its env file so it boots again signed out, every waiting private half goes); the answer names
+  them in `attached_hosts: {removed, pending}`. A host it cannot reach keeps the mark and
+  its last error (`key_remove_error`); the removal runs first on its next pod verb or
+  check, and an `up` is refused `pod_key_remove_failed` while it fails. Every detach runs
+  it before anything else; when it fails the answer says `key_left: true` and its
+  `left_behind` names `~/kirocrew-host-pods/crew/.env`. A pod already running keeps the key
+  it booted with until it stops.
+- **Never seen.** The key is in no script, ssh argument, job argument or file the job
+  writes beyond those two, no audit row (`hosts.pod.key`, `hosts.pod.key_remove` name the
+  job, the pod and the outcome), no log and no answer
+  (`test/test_host_pod_attached_key.py`).
 
 **Preflight and the pod driver.** An attach and the owner's Check run one script, the host
 job's `probe` verb (`hosts_attach.preflight`, at most 120 s), and read its answer into
@@ -1878,9 +1954,9 @@ with systemd whose user manager stops with the last session.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params}` |
+| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, notice_id?, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params, key_acknowledged}` |
 | `GET /api/hosts/attached` | none | `{hosts}`: every standing attached host, each with its `app` |
-| `POST /api/hosts/attached/{id}/check` | `{app, page_app?}` | `{host, preflight}`: the preflight again |
+| `POST /api/hosts/attached/{id}/check` | `{app, acknowledged?, notice_id?, page_app?}` | `{host, preflight}`: the preflight again (a pending removal of the pods' key first, `key_remove_error` when it failed); with `acknowledged: true` and the key sentence's id as `notice_id`, `key_acknowledged` too |
 | `POST /api/hosts/attached/{id}/detach` | `{app, clean?, page_app?}` | `hosts_attach.detach`'s answer |
 
 Every route is the owner's own dashboard session only: an app token is refused
@@ -1890,12 +1966,14 @@ reaches them through three `permissions.api` entries (`PAGE_ENTRIES`):
 which reach these routes and no other route the gateway registers. An attach reads
 `ssh -G` first and, without `acknowledged: true`, refuses `not_acknowledged` with
 `remote_user` and `notice` (`ATTACH_NOTICE`: the pod runs as that user and can read and
-change their files), with its stable id `attach_notice` (`ATTACH_NOTICE_ID`) as
+change their files; `ATTACH_KEY_NOTICE` while pods sign in with the key saved for them,
+see **Sign-in**), with its stable id (`attach_notice` or `attach_key_notice`) as
 `notice_id` and its `notice_params` (`{"user"}`), so the page shows that one line (in the
 owner's language, from its own catalogue under the id; core has no catalogue for
 owner-facing text, and the dashboard's is `components.changeCards.owner_action_notice.<id>`,
-which the `owner.action` card shows) before the owner confirms. `providers()`'s `attach`
-carries `notice_id` too, and the owner action card's facts carry it. Other
+which the `owner.action` card shows) before the owner confirms, and sends the id back as
+`notice_id` for the key to count. `providers()`'s `attach` carries `notice_id` and
+`key_notice_id`, and the owner action card's facts carry the id. Other
 refusals: 400 `invalid_destination`, `invalid_port`, `unknown_app`, `ssh_config_unreadable`;
 403 `target_not_granted` (the app's `hosts` grant, `hosts_sdk.grant_refusal`); 409
 `attach_limit_reached`, `already_attached`; 404 `unknown_host`; 403 `not_this_app` when the

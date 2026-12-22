@@ -3101,7 +3101,8 @@
       "kind_secret_save": "Gizli bilgi",
       "kind_owner_action": "Sahip işlemi",
       "owner_action_notice": {
-        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir."
+        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
+        "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
       },
       "kind_owner_action_grant": "Sormadan izinli",
       "primary_owner_action_grant": "İzin ver",

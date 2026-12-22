@@ -7595,7 +7595,8 @@
       "kind_secret_save": "凭据",
       "kind_owner_action": "所有者操作",
       "owner_action_notice": {
-        "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。"
+        "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。",
+        "attach_key_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件，并会收到 Pod 的 Kiro API 密钥。"
       },
       "kind_owner_action_grant": "无需询问即允许",
       "primary_owner_action_grant": "允许",
