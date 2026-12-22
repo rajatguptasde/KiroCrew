@@ -375,7 +375,8 @@ def _revoked_tools_lock(app_name: str) -> contextlib.AbstractContextManager[None
 
 
 def read_revoked_agent_tools(app_name: str) -> frozenset[str]:
-    """The ``agentTools`` tool names the owner turned off on the app's page.
+    """The ``agentTools`` tool names the owner turned off on the app's page, and each
+    ``crew_api_grant.OWN_BOTS_ENTRY_PREFIX`` entry they took back from its Bots.
 
     Kept by name, beside the approved set, so a revoked tool stays off when an update
     changes its entry, until the owner turns it on. Raises ``OSError``/``ValueError``

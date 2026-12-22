@@ -11,7 +11,9 @@ belongs to the grant (``crew_api_app_turn``).
 
 * :func:`turn_on` runs when the owner turns the App on. It makes the grant, or resumes
   one paused because the App was off, and sets its scopes and Bots to what the owner
-  approved. A grant paused by the owner stays paused.
+  approved. A grant paused by the owner stays paused. An App whose owner approved no
+  scope but a tool for its own Bots' work gets a grant with no scopes: its token opens
+  no route a scope guards, and the grant carries the owner's pause and revoke.
 * :func:`turn_off` pauses it with ``pause.by`` ``app_off``; only :func:`turn_on`
   resumes such a pause. :meth:`LocalAuthorization.verify` also reads the owner-enable
   marker on every request, so an App that is off is refused when this write failed.
@@ -36,6 +38,7 @@ from kiro_crew.apps.crew_api_grant import (
     INSTALLED_SCOPES,
     UNATTENDED_ENTITLEMENT,
     installed_scopes,
+    own_bot_tools,
     same_install_digest,
     unattended_entries,
     unattended_tools,
@@ -106,6 +109,13 @@ def _entitled_by(entitlement: object, approved: Iterable[str]) -> bool:
     return any(INSTALLED_ONLY_SCOPES.get(s) == entitlement for s in approved)
 
 
+def _earns_grant(approved: Iterable[str]) -> bool:
+    """Whether the *approved* ``permissions.crewApi`` entries need a grant: a scope, or a
+    tool the App's turns on its own Bots run unasked, which are judged by the grant."""
+    approved = list(approved)
+    return bool(installed_scopes(approved) or own_bot_tools(approved))
+
+
 def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
     """Set *grant*'s scopes, name and Bots to *terms*, with the meanings the install showed."""
     scopes = installed_scopes(terms.scopes)
@@ -126,21 +136,21 @@ def turn_on(
     store: la.LocalAuthorization, app: str, terms: InstalledTerms, *, caller: str
 ) -> str | None:
     """Give *app* its grant now that the owner turned it on; its id, or ``None`` when
-    the owner approved no scope it may hold (then any grant it had is revoked)."""
+    the owner approved nothing that needs one (then any grant it had is revoked)."""
     la._require_subject(caller)
     now = store._clock()
     with store._revocations() as revoked, la._LOCK:
         state = store._load()
         live = _live_of(state, app)
-        scopes = installed_scopes(terms.scopes)
+        earned = _earns_grant(terms.scopes)
         # A grant of an earlier install of this name is never this install's: a
         # reinstall gets a new grant, whatever an uninstall could not revoke.
         same = [(gid, g) for gid, g in live if same_install_digest(g.get("install"), terms.install)]
-        keep = same[-1] if same and scopes else None
+        keep = same[-1] if same and earned else None
         ended = [(gid, g) for gid, g in live if keep is None or gid != keep[0]]
         for _gid, old in ended:
             la._revoke(old, now)
-        if keep is None and not scopes:
+        if keep is None and not earned:
             if not ended:
                 return None
             serialized = store._encode(state, now)
@@ -208,16 +218,20 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
 
 def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, caller: str) -> None:
     """Keep only *scopes* on *app*'s grant: never adds one, never resumes it. A grant
-    left with no scope is revoked; one left with no unattended tool loses
-    ``turns.unattended``."""
+    left with nothing that needs one (:func:`_earns_grant`) is revoked; one left with no
+    unattended tool loses ``turns.unattended``."""
     la._require_subject(caller)
     allowed = set(scopes)
     tools = unattended_entries(sorted(allowed))
+    own_bots = bool(own_bot_tools(allowed))
     now = store._clock()
 
     def narrower(grant: Mapping[str, Any]) -> bool:
-        return not set(grant.get("scopes", ())) <= allowed or (
-            UNATTENDED_ENTITLEMENT in grant.get("entitlements", ()) and not tools
+        held = set(grant.get("scopes", ()))
+        return (
+            not held <= allowed
+            or not (held or own_bots)
+            or (UNATTENDED_ENTITLEMENT in grant.get("entitlements", ()) and not tools)
         )
 
     with store._revocations() as revoked, la._LOCK:
@@ -228,7 +242,7 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
             return
         for grant_id, grant in changed:
             kept = [s for s in grant["scopes"] if s in allowed]
-            if kept:
+            if kept or own_bots:
                 grant["scopes"] = kept
                 grant["entitlements"] = [
                     e for e in grant.get("entitlements", ()) if _entitled_by(e, kept + tools)

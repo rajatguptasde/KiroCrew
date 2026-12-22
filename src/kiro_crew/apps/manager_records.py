@@ -1128,7 +1128,7 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
 
 def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
     """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
-    parsed raises instead of approving nothing."""
+    parsed whole raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
     try:
         _import_app_tree_grants()
@@ -1149,6 +1149,16 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if strict:
             raise
         return nothing
+    if strict and not (
+        isinstance(raw, dict)
+        and all(
+            isinstance(entries := raw.get(family, []), list)
+            and all(isinstance(entry, str) for entry in entries)
+            for family in STAGED_GRANT_FAMILIES
+        )
+    ):
+        # Parsing drops such a value, so a writer would store the set without it.
+        raise ValueError("an approved set holds a value that is not a list of entries")
     if isinstance(raw, dict) and raw.get(_AWAITING_MANIFEST_KEY) is True:
         return nothing
     parsed = (
@@ -1311,15 +1321,25 @@ _OWNER_APPROVED_FAMILIES = (
 )
 
 
-def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+def _turned_off(name: str, tools: Any) -> frozenset[str] | None:
+    """What the owner of *name* turned off: from *tools* when the caller has it, else read."""
+    if tools is not None:
+        return tools.revoked
+    return protected_app_state.revoked_agent_tools_or_none(name)
+
+
+def _card_approved_agent_tools(
+    name: str, declared: Any, consent: Any, *, tools: Any = None
+) -> list[str]:
     """The declared ``agentTools`` entries an install card's *consent* approves.
 
     Only entries the card listed and the manifest declares, and never a tool the
     owner turned off on the app's page (``read_revoked_agent_tools``): that tool
-    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    waits for the owner's turn-on. A revoked list that cannot be read approves none;
+    an on-loop caller passes the *tools* it resolved off-loop (``_widening_entries``).
     """
     shown = {e for e in consent if isinstance(e, str)}
-    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    revoked = _turned_off(name, tools)
     if revoked is None:
         return []
     return [
@@ -1337,6 +1357,23 @@ def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
         family: [] if family in _OWNER_APPROVED_FAMILIES else entries
         for family, entries in declared.items()
     }
+
+
+def _first_approved_grants(
+    name: str, permissions: Any, *, tools: Any = None
+) -> dict[str, list[str]]:
+    """:func:`_consented_grant_entries` for *name*'s first record, less what the owner took
+    back from the app's own Bots: that mark can outlive a record the folder lost."""
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    grants = _consented_grant_entries(permissions)
+    crew_api = grants.get(crew_api_grant.GRANT_FAMILY, [])
+    if crew_api_grant.names_own_bots(crew_api):
+        grants[crew_api_grant.GRANT_FAMILY] = crew_api_grant.without_taken_back(
+            crew_api, _turned_off(name, tools)
+        )
+    return grants
 
 
 def _approved_grants_after_manifest_change(
@@ -1406,9 +1443,18 @@ def _widening_entries(
     of a block approval could never turn on, and no tool the owner turned off (an off
     switch, not a new permission), none at all when the revoked list is unreadable.
     *tools* reads provenance only when tools are held back, so an off-loop caller
-    resolves it first.
+    resolves it first. What the owner took back from the app's own Bots is an off
+    switch too (``crew_api_grant.without_taken_back``).
     """
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
     held = _held_back_entries(approved, permissions)
+    crew_api = held.get(crew_api_grant.GRANT_FAMILY, [])
+    if crew_api_grant.names_own_bots(crew_api):
+        held[crew_api_grant.GRANT_FAMILY] = crew_api_grant.without_taken_back(
+            crew_api, tools.revoked
+        )
     if not held.get("agentTools"):
         return held
     if not tools.third_party:

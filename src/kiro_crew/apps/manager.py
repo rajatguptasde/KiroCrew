@@ -58,11 +58,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.manager_activation import (  # noqa: F401
         _app_activation_denied,
         _owner_enable_unrecorded,
+        _revoke_approved,
         _session_approval_consent_unrecorded_on_disk,
         disable_app,
         enable_app,
         mark_session_approval_consent_pending,
         revoke_agent_tools,
+        revoke_own_bots_unattended,
         session_approval_consent_candidates,
     )
     from kiro_crew.apps.manager_adopt import (  # noqa: F401
@@ -197,6 +199,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _disabled_before_upgrade,
         _effective_approved_grants,
         _enabled_on_disk,
+        _first_approved_grants,
         _FolderSignature,
         _freeze_declared,
         _held_back_entries,
@@ -236,6 +239,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tree_swap_spanned,
         _tree_swap_state,
         _tree_swaps_active,
+        _turned_off,
         _update_in_progress,
         _update_marker_dir,
         _update_retired_tree_prefix,
