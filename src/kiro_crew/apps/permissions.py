@@ -546,9 +546,11 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
         lines.append("             a thread it started; never another message or channel")
     if perms.pods:
-        lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
-        lines.append("             when you open it, only for a pod running the checkout it")
-        lines.append("             names; never another clone's pod")
+        lines.append("  Pods:      reads and writes a running pod's API as you, so an agent can")
+        lines.append("             drive its chats (turn on YOLO, open chats, send messages)")
+        lines.append("             with no click, and gives you a pod's sign-in link")
+        lines.append("             when you open it; only for a pod on this computer running")
+        lines.append("             the checkout it names, never another clone's pod")
     if perms.pullRequests:
         lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
         lines.append("             with its checks and review comments; never changes one")
