@@ -134,3 +134,54 @@ def host_exec_granted(name: str) -> bool:
         return _grant_path(name).is_file()
     except OSError:
         return False
+
+
+def stop_backend_that_predates_marker(name: str) -> bool:
+    """Stop the backend this gateway started while the app held no owner-enable marker.
+
+    That backend was spawned without the gateway origin (``started_without_marker``), so its
+    audit rows go through its own writer and its signing key is readable; the next start
+    reads the marker and comes up with the route and the key masked. Whoever wrote the
+    marker since, the flag on the record says how the backend was spawned. The stop is bound
+    to the record read here, so a record a concurrent start put in its place is never
+    signalled, and it keeps the record tracked when it is refused, so no second backend
+    starts beside the first. A listener the gateway only adopted, no record, a spawn still
+    starting, and a gateway with no loopback origin are left as they are.
+
+    Returns True only when it stopped a backend. Blocking: run it on a worker thread, and
+    never under the app's record lock.
+    """
+    from kiro_crew.apps.backend import stop_app_backend
+    from kiro_crew.apps.backend_runtime.tracking import get_app_process
+    from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+    from kiro_crew.apps.manager import get_app_manifest
+
+    record = get_app_process(name)
+    if (
+        record is None
+        or record.proc is None
+        or not record.started_without_marker
+        or not host_exec_granted(name)
+        or not loopback_gateway_origin()
+    ):
+        return False
+    manifest = get_app_manifest(name)
+    health_path = manifest.backend.healthCheck if manifest else "/health"
+    return bool(stop_app_backend(name, _expected=record, _retry_if_serving=health_path))
+
+
+def restart_backend_that_predates_marker(name: str) -> None:
+    """Replace the backend that was spawned before *name* held its marker.
+
+    Stops it (see ``stop_backend_that_predates_marker``) and starts the app again once the
+    stop is confirmed, so the new spawn reads the marker. A refused stop starts nothing. A
+    failure is logged: the marker stands and the backend restarts on the next start.
+    Blocking: run it on a worker thread, after the record lock is released.
+    """
+    try:
+        if stop_backend_that_predates_marker(name):
+            from kiro_crew.apps.backend import start_app_backend
+
+            start_app_backend(name)
+    except Exception:  # noqa: BLE001 - the marker is written; the backend restarts later
+        logger.warning("could not restart the backend of %r after its marker", name, exc_info=True)

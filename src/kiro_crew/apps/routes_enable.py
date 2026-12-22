@@ -379,6 +379,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Register resources if gateway-managed
         if resources == "gateway":
             reg = await _register_app_off_loop(name)
+            # A backend this gateway spawned while the app held no owner-enable marker has no
+            # origin and a readable key: it is stopped so the start below reads the marker
+            # (this enable has written it, or the owner did on the app's grant card).
+            from kiro_crew.apps.host_exec_grants import stop_backend_that_predates_marker
+
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), stop_backend_that_predates_marker, name
+            )
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )

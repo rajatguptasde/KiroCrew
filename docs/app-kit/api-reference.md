@@ -2534,7 +2534,22 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 ```
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
-sink that is unwritable must not fail the user's publish.
+sink that is unwritable must not fail the user's publish. A failed write is logged
+at warning level.
+
+In a spawned backend that has a route to the gateway (the gateway is bound to the
+loopback address, and the app is enabled), the row is sent to the gateway, which signs
+it as `app:<your-app>`. The route decides where the row is written. Whether the backend
+can read the signing key is a separate question, which the sandbox mask decides: the
+spawn hides the key from the backend's sandbox, so with a sandbox in force the backend
+cannot read it. With the sandbox off, or on a host with no sandbox backend, the command
+runs unconfined and the key stays readable even though the rows go through the gateway.
+`operation` is normalized on the route path and the row is kept: every
+character outside letters, digits and `_ . -` becomes `_`, the result is clipped to 64
+characters, and an empty one is stored as `unnamed` (`Publish Doc` is stored as
+`Publish_Doc`). A backend with no route (a gateway bound to a specific interface, or an
+app not yet enabled) keeps the key readable and signs its own rows, as before, and logs
+a warning.
 
 `record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
 fail-closed form, for an action that must not run unrecorded (an unattended agent
@@ -2587,12 +2602,16 @@ and a JSON body of exactly `{"method": "log_api_access", "kwargs": {...}}`. `kwa
 takes `operation` and `outcome` (both required strings), and optionally `resources`
 and `error` (strings) and `critical` (a boolean); any other field, including
 `caller`, `source` or `session_key`, is a 400. The gateway writes the row as
-`app:<name>` with source `app`, and prefixes `operation` with `<name>.` when it does
-not already start with it. The route is in your own namespace, so it needs no
+`app:<name>` with source `app`, and always prefixes `operation` with `<name>.`, even
+when it already starts with the name: `docs.publish` from app `docs` is stored as
+`docs.docs.publish`, so it stays apart from `publish`. A longer `operation` than 200
+characters, counted as you send it and before the prefix is added, is refused with a
+`400`; the stored name is normalized (every character outside letters, digits and
+`_ . -` becomes `_`) and clipped to 64 characters before the prefix. The route is in your own namespace, so it needs no
 `permissions.api` entry, and a token for another app gets `403 app_token_required`.
 A success is `204` with no body. A refusal is a fixed `{"error", "code"}` that never
 echoes your body: `sel_invalid_body` (400, a wrong shape or an `operation` over 200
-characters), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
+characters, not counting the prefix), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
 50 rows a second with a burst of 200, per app) or `sel_write_failed` (500).
 
 ### Background agents (`ctx.spawn`)

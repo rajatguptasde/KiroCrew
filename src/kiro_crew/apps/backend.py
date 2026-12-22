@@ -46,6 +46,7 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
@@ -58,7 +59,7 @@ from kiro_crew.owner_only_files import ensure_directory as _ensure_directory
 from kiro_crew.owner_only_files import (
     open_log_for_append_owner_only as _open_log_for_append_owner_only,
 )
-from kiro_crew.sandbox import (
+from kiro_crew.sandbox import (  # noqa: F401 -- app_backend_secret_mask_targets stays in the surface
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_TOOL,
     app_backend_secret_mask_targets,
@@ -72,6 +73,7 @@ from kiro_crew.sandbox import (
     wrap_argv,
 )
 from kiro_crew.sel import sel
+from kiro_crew.sel import sel_hmac_key_path as _sel_hmac_key_path
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``importlib.reload`` of this module re-executes it in its existing namespace, and the
@@ -527,7 +529,9 @@ def _deps_boot_path() -> Path:
     return Path(os.path.abspath(_deps_boot_module.__file__))
 
 
-def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
+def _start_app_backend_body(
+    app_name: str, manifest: Any, *, _marker_retried: bool = False
+) -> AppProcess | None:
     """The spawn body, single-flighted by the STARTING placeholder set in
     :func:`start_app_backend`. Returns the real AppProcess on success or None on any
     failure; the caller clears the placeholder on None/exception."""
@@ -891,9 +895,24 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # only; no app-specific env is set here. The host rules are
     # ``gateway_origin.loopback_gateway_origin``'s, shared with ``AppContext``.
     gateway_origin = _loopback_gateway_origin()
+    # The origin is only usable with the app token, and the gateway mints that only for an
+    # app that holds the owner-enable marker (``token_auth.validate_app_secret``). An app
+    # enabled before the marker existed has none, so its origin would lead every call to a
+    # 403: leave it out, the same dormancy as a non-loopback bind, and say so.
+    # circular import: host_exec_grants -> manager -> backend
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+
+    _no_marker = bool(gateway_origin) and not host_exec_granted(app_name)
+    if _no_marker:
+        logger.warning(
+            "App %s has no owner-enable marker: omitting KIROCREW_GATEWAY_ORIGIN, so its "
+            "audit rows are written in-process and its SEL key stays readable",
+            app_name,
+        )
+        gateway_origin = ""
     if gateway_origin:
         env["KIROCREW_GATEWAY_ORIGIN"] = gateway_origin
-    else:
+    elif not _no_marker:
         bound_host_env = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
         # Dormancy is the DESIGNED outcome here, so the operator must be able
         # to see it: an app that declares notification channels but gets no
@@ -1021,8 +1040,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 sandboxed_npm, _ = wrap_argv(
                     [npm_bin, "install", "--production", "--no-audit", "--no-fund"],
                     mode="standard",
-                    # Lifecycle scripts (postinstall) are third-party code.
-                    extra_hidden_dirs=app_backend_secret_mask_targets(),
+                    # Lifecycle scripts (postinstall) are third-party code: no gateway
+                    # secret file and no audit signing key.
+                    extra_hidden_dirs=app_setup_mask_targets(),
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
@@ -1279,6 +1299,24 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         _cache_target = str(policy_cache_dir())
         if not carveout_shadowed_by_foreign_mask(_cache_target):
             _visible = _visible + (_cache_target,)
+    # The gateway's secret files stay readable by a running backend (an app such as Crew
+    # Tunnel mints its owner token from them; see the dashboard-token-auth spec, "App
+    # backends mint through the local secret").
+    # The SEL MAC key is hidden from every app backend that can reach the gateway's
+    # ``_sel`` route, builtin or not: the tier leaves ``trust/`` readable for in-sandbox
+    # tools, and such a backend writes its audit rows through the route
+    # (``apps/sel_client.py``) instead. An OS mask, so a backend that clears its own spawn
+    # marker still cannot read the key. The condition is ``sel_client.from_env``'s: a
+    # backend with no origin (no valid bound port, or a gateway bound to a specific
+    # interface) or no secret has no route, so it keeps the real writer and the key rather
+    # than losing every audit row.
+    _sel_route = bool(env.get("KIROCREW_GATEWAY_ORIGIN") and env.get("KIROCREW_PROXY_SECRET"))
+    if not _sel_route:
+        logger.warning(
+            "App %s: no gateway route for audit rows (no origin or secret); "
+            "its SEL key stays readable",
+            app_name,
+        )
     spawn_argv = cmd
     if _cache_visible:
         # A sandbox.min_level floor can raise this spawn to a tier whose launcher scrubs
@@ -1293,7 +1331,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         }
         spawn_argv = _with_post_scrub_markers(cmd, _markers)
     sandboxed_cmd, cleanup_path = wrap_argv(
-        spawn_argv, mode="standard", extra_visible_dirs=_visible
+        spawn_argv,
+        mode="standard",
+        extra_hidden_dirs=(str(_sel_hmac_key_path()),) if _sel_route else (),
+        extra_visible_dirs=_visible,
     )
     _unconfined = list(sandboxed_cmd) == list(spawn_argv)
     if _unconfined:
@@ -1471,18 +1512,35 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         started_at=time.time(),
         log_path=str(log_path),
         gateway_started=True,
+        started_without_marker=_no_marker,
         admitted_builtin=_admitted_builtin,
         spawn_instance=spawn_instance,
         forking_sandbox_launcher=_forking_sandbox_launcher,
     )
 
     retired = False
+    stale = False
     with _lock:
         if _spawn_owner is not None and _processes.get(app_name) is not _spawn_owner:
             retired = True
+        elif _no_marker and not _marker_retried and host_exec_granted(app_name):
+            # The owner enabled the app while this spawn was running (an npm install can
+            # take minutes): the child was built without the gateway origin and with the
+            # key readable. The marker is read under the lock that publishes the process,
+            # and the stop that follows a marker write reads the record under that same
+            # lock: either this spawn sees the marker, or that stop sees the published
+            # process and replaces it. Respawned once, outside the lock.
+            stale = True
         else:
             _processes[app_name] = ap
             _allocated_ports[app_name] = port
+
+    if stale:
+        logger.info(
+            "App %s: its owner-enable marker appeared during the spawn; respawning", app_name
+        )
+        _terminate_retired_spawn(app_name, proc, log_fh)
+        return _start_app_backend_body(app_name, manifest, _marker_retried=True)
 
     if retired:
         logger.info(

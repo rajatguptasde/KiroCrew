@@ -12,6 +12,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -901,6 +902,82 @@ class TestSpawnOutcome:
         # and a row without it costs the startup reap that group entirely. The
         # value is a fresh uuid per spawn, so only its presence is pinned.
         assert instance
+
+    @pytest.mark.parametrize("marker_present", [False, True])
+    def test_the_record_says_whether_the_child_was_spawned_without_the_marker(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, marker_present: bool
+    ) -> None:
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port=None: True)
+        monkeypatch.setattr(bmod, "_record_app_pid", lambda *_a, **_k: None)
+        monkeypatch.setattr(bmod, "_loopback_gateway_origin", lambda: "http://127.0.0.1:4321")
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth.replace_legacy_app_secret", lambda _n: "per-app-secret"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: marker_present
+        )
+        monkeypatch.setattr(bmod, "popen_limited", lambda *_a, **_k: _FakeProc(pid=777))
+        ap = bmod._start_app_backend_body("flagged", _manifest("server.py"))
+        assert ap is not None
+        assert ap.started_without_marker is (not marker_present)
+
+    def test_a_marker_that_appears_during_the_spawn_replaces_the_child_before_publication(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A child built without the origin is not published once the marker is there."""
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port=None: True)
+        monkeypatch.setattr(bmod, "_record_app_pid", lambda *_a, **_k: None)
+        monkeypatch.setattr(bmod, "_loopback_gateway_origin", lambda: "http://127.0.0.1:4321")
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth.replace_legacy_app_secret", lambda _n: "per-app-secret"
+        )
+        # Absent when the environment is built, present by the time the child is up.
+        marker = iter([False, True, True, True])
+        lock_held: list[bool] = []
+
+        def _granted(_name: str) -> bool:
+            granted = next(marker)
+            # Is the tracking lock, the one that publishes a process, held right now? Probed
+            # from another thread, since the lock is re-entrant for this one.
+            probe: list[bool] = []
+
+            def _try() -> None:
+                got = bmod._lock.acquire(blocking=False)
+                probe.append(got)
+                if got:
+                    bmod._lock.release()
+
+            thread = threading.Thread(target=_try)
+            thread.start()
+            thread.join()
+            lock_held.append(not probe[0])
+            return granted
+
+        monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", _granted)
+        envs: list[dict[str, str]] = []
+        procs: list[_FakeProc] = []
+
+        def _popen(_argv: Any, **kwargs: Any) -> _FakeProc:
+            envs.append(dict(kwargs.get("env") or {}))
+            procs.append(_FakeProc(pid=900 + len(procs)))
+            return procs[-1]
+
+        retired: list[int] = []
+        monkeypatch.setattr(bmod, "popen_limited", _popen)
+        monkeypatch.setattr(
+            bmod, "_terminate_retired_spawn", lambda _n, proc, _fh: retired.append(proc.pid)
+        )
+        ap = bmod._start_app_backend_body("late-marker", _manifest("server.py"))
+        assert ap is not None
+        assert retired == [900]  # the first child never published
+        assert ap.pid == 901 and bmod._processes["late-marker"] is ap
+        assert "KIROCREW_GATEWAY_ORIGIN" not in envs[0]
+        assert envs[1]["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:4321"
+        # The marker is read under the lock that publishes the process: the first read
+        # (building the environment) holds none, the check before publication holds it.
+        assert lock_held[:2] == [False, True]
 
     def test_a_child_that_dies_on_its_bind_is_not_reported_as_started(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

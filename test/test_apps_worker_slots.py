@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import weakref
 from types import SimpleNamespace
 from unittest import mock
@@ -577,3 +578,89 @@ async def test_a_deleted_slot_frees_its_lease_for_the_next_acquire(_env):
     assert lost.released
     assert ("deactivate", worker_trust_scope("demo", "demo-1")) in _env.override.calls
     await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_the_pattern_grant_row_is_written_off_the_event_loop(_env):
+    """A spawned backend's audit client refuses a critical write on a running loop."""
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    _env.sel.log_api_access.side_effect = lambda **_kw: seen.append(threading.get_ident())
+
+    lease = await acquire_worker_slot(
+        _State(), "demo", "demo-1", project="/w", trusted_patterns=["npm test"]
+    )
+
+    assert seen and seen[0] != loop_thread
+    assert lease._granted_patterns == frozenset({"npm test"})
+    await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_the_scope_grant_is_written_off_the_event_loop_and_committed_after(_env):
+    """``activate_scoped`` writes a critical row, which an audit client refuses on a loop."""
+    loop_thread = threading.get_ident()
+    seen: list[tuple[int, str]] = []
+    state = _State()
+    real = _env.override.activate_scoped
+
+    def activate(scope, source, ttl=None):
+        seen.append((threading.get_ident(), state.slots["demo-1"]._trust_scope))
+        return real(scope, source=source, ttl=ttl)
+
+    _env.override.activate_scoped = activate
+
+    lease = await acquire_worker_slot(state, "demo", "demo-1", project="/w", trust=True)
+
+    assert seen and seen[0][0] != loop_thread
+    assert seen[0][1] == ""  # nothing is committed to the slot before the write returns
+    assert lease.trust_granted
+    assert state.slots["demo-1"]._trust_scope == worker_trust_scope("demo", "demo-1")
+    await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_acquire_keeps_its_reservation_until_the_scope_write_ends(_env):
+    entered = threading.Event()
+    proceed = threading.Event()
+    real = _env.override.activate_scoped
+
+    def activate(scope, source, ttl=None):
+        entered.set()
+        proceed.wait(timeout=30)
+        return real(scope, source=source, ttl=ttl)
+
+    _env.override.activate_scoped = activate
+    state = _State()
+    task = asyncio.ensure_future(
+        acquire_worker_slot(state, "demo", "demo-1", project="/w", trust=True)
+    )
+    await async_wait_until(entered.is_set)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The thread is still writing: the key stays reserved, so no acquire takes the slot.
+    assert worker_slots._registry.busy("demo-1")
+
+    proceed.set()
+    await async_wait_until(lambda: not worker_slots._registry.busy("demo-1"))
+
+    scope = worker_trust_scope("demo", "demo-1")
+    assert ("deactivate", scope) in _env.override.calls  # the scope the thread opened is closed
+    assert scope not in _env.override.active
+    assert state.slots["demo-1"]._trust_scope == ""
+
+
+@pytest.mark.asyncio
+async def test_a_folded_name_this_app_already_reserved_is_busy_and_stays_reserved():
+    state = _State()
+    folded = _Slot("demo-1")
+    set_worker_slot_limit("demo", 2)
+    worker_slots._registry.condition()  # bind the registry to this loop before seeding it
+    worker_slots._registry.pending["demo-1"] = "demo"  # another acquire of this app holds it
+    with mock.patch.object(state, "get_or_create_slot", return_value=folded):
+        with pytest.raises(ValueError, match="already leased"):
+            await acquire_worker_slot(state, "demo", "Demo 1", project="/w")
+
+    assert worker_slots._registry.pending.get("demo-1") == "demo"
+    assert folded.project == ""  # the other acquire's slot was not re-stamped

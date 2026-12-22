@@ -80,6 +80,10 @@ class AppProcess:
     # allocates a port + launches the process; replaced by the real record on success or
     # popped on failure. Concurrent start_app_backend calls see it and skip duplicate spawn.
     starting: bool = False
+    # True when this backend was spawned while its app held no owner-enable marker, so it
+    # has no gateway origin and its signing key is readable. Set at spawn, whoever writes
+    # the marker later: an enable stops such a backend so the next start reads the marker.
+    started_without_marker: bool = False
     # True when the GATEWAY created this record by starting or adopting the backend,
     # which is what makes the execution ceiling applicable to it. Set by
     # `_start_app_backend_body` alone, so it cannot be influenced by anything the app

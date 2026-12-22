@@ -55,7 +55,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.dashboard.state import SlotOrigin
@@ -199,6 +199,10 @@ class WorkerSlotLease:
     _patterns_deadline: GrantDeadline | None = None
     _prior_deadlines: dict[str, GrantDeadline] = field(default_factory=dict)
     _expiry: asyncio.TimerHandle | None = None
+    # The off-loop write a cancelled acquire left running, and how to undo its result.
+    _admitting: tuple[asyncio.Future[Any], Callable[[Any], None] | None] | None = field(
+        default=None, repr=False
+    )
     _released: bool = False
     _audit: AuditSDK | None = field(default=None, repr=False)
 
@@ -285,7 +289,46 @@ def _reclaim_lost_leases() -> None:
             lease._drop("slot removed")
 
 
-def _grant_trust(
+async def _off_loop(
+    lease: WorkerSlotLease,
+    fn: Callable[..., Any],
+    *args: Any,
+    undo: Callable[[Any], None] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Run *fn* on a worker thread; a cancel leaves it to finish and keeps it on the lease.
+
+    The thread cannot be stopped, so a cancelled acquire hands what it was doing to
+    :func:`_finish_cancelled`, which undoes the result with *undo* before the slot is freed.
+    """
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        lease._admitting = (work, undo)
+        raise
+
+
+async def _finish_cancelled(lease: WorkerSlotLease, keys: tuple[str, ...]) -> None:
+    """Wait out a cancelled acquire's thread, undo its result, then free the reservations."""
+    assert lease._admitting is not None
+    work, undo = lease._admitting
+    try:
+        result = await work
+    except Exception:  # noqa: BLE001 - the write failed: nothing to undo
+        result = None
+    try:
+        if undo is not None and result is not None:
+            undo(result)
+    finally:
+        cond = _registry.condition()
+        async with cond:
+            for reserved_key in keys:
+                _registry.pending.pop(reserved_key, None)
+            cond.notify_all()
+
+
+async def _grant_trust(
     lease: WorkerSlotLease, slot: Any, trust: bool, patterns: frozenset[str], ttl: float
 ) -> None:
     app, key = lease.app, lease.key
@@ -294,8 +337,17 @@ def _grant_trust(
         scope = worker_trust_scope(app, key)
         # A different scope already on the slot is someone else's grant: leave it.
         if not current or current == scope:
-            result = safety_override().activate_scoped(
-                scope, source=f"app:{app}", ttl=max(1, math.ceil(ttl))
+            # The scope's write is a critical SEL row, which a spawned backend's audit
+            # client refuses on an event loop: it runs on a worker thread, and the scope is
+            # committed to the slot and the lease only once the write has succeeded.
+            override = safety_override()
+            result = await _off_loop(
+                lease,
+                override.activate_scoped,
+                scope,
+                source=f"app:{app}",
+                ttl=max(1, math.ceil(ttl)),
+                undo=lambda r: override.deactivate_scope(scope) if r.active else None,
             )
             if result.active:
                 slot._trust_scope = scope
@@ -320,7 +372,18 @@ def _grant_trust(
         for p in patterns - existing
         if p not in timed or timed[p].ended(wall=deadline.wall, mono=deadline.mono)
     )
-    if added and _audit_patterns_fail_closed(app, key, len(added), ttl):
+    # The pattern grant's row is a critical write, which a spawned backend's audit client
+    # refuses on an event loop: it is written on a worker thread. The patterns the thread
+    # recorded are installed after it, the ones still unheld at that point.
+    audited = bool(added) and await _off_loop(
+        lease, _audit_patterns_fail_closed, app, key, len(added), ttl
+    )
+    if audited:
+        added = frozenset(
+            p
+            for p in added - existing
+            if p not in timed or timed[p].ended(wall=deadline.wall, mono=deadline.mono)
+        )
         for pattern in added:
             if pattern in timed:
                 lease._prior_deadlines[pattern] = timed[pattern]
@@ -403,6 +466,7 @@ async def acquire_worker_slot(
     await _reserve(app, key, timeout)
     cond = _registry.condition()
     lease: WorkerSlotLease | None = None
+    reserved = ""
     try:
         slot = state.get_or_create_slot(name=key, agent=agent, app=app, model=model)
         owner = str(getattr(slot, "_app", "") or "")
@@ -417,19 +481,24 @@ async def acquire_worker_slot(
             )
         # The registry may fold the requested name; the folded key is the identity.
         canonical = str(getattr(slot, "key", key) or key)
-        if canonical != key and (
-            canonical in _registry.leases or _registry.pending.get(canonical, app) != app
-        ):
-            raise ValueError(f"slot {canonical!r} is already leased")
+        if canonical != key:
+            # Any reservation of the folded name is busy, this app's own included: it
+            # is another acquire's. This one is held, until released, while the grant's
+            # row is written off the loop, so no acquire takes the name meanwhile.
+            if canonical in _registry.leases or canonical in _registry.pending:
+                raise ValueError(f"slot {canonical!r} is already leased")
+            _registry.pending[canonical] = app
+            reserved = canonical
         slot._app = app
         slot.project = project
         lease = WorkerSlotLease(
             app=app, key=canonical, slot=slot, _state=state, _audit=AuditSDK(app)
         )
         if trust or patterns:
-            _grant_trust(lease, slot, trust, patterns, ttl)
+            await _grant_trust(lease, slot, trust, patterns, ttl)
         async with cond:
             _registry.pending.pop(key, None)
+            _registry.pending.pop(reserved, None)
             _registry.leases[canonical] = lease
         push = getattr(state, "push_slots_update", None)
         if callable(push):
@@ -438,7 +507,16 @@ async def acquire_worker_slot(
     except BaseException:
         if lease is not None:
             lease._withdraw_trust("acquire failed")
+        if lease is not None and lease._admitting is not None:
+            # A thread is still writing this lease's grant: the reservations stay until it
+            # ends and its result is undone.
+            task = asyncio.get_running_loop().create_task(_finish_cancelled(lease, (key, reserved)))
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+            raise
         async with cond:
             _registry.pending.pop(key, None)
+            if reserved:
+                _registry.pending.pop(reserved, None)
             cond.notify_all()
         raise

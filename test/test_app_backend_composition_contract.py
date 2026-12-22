@@ -243,6 +243,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "app_declared_mask_targets",
     "app_declared_readonly_targets",
     "app_deps_dir",
+    "app_setup_mask_targets",
     "app_dir",
     "app_enabled_state",
     "app_execution_denied",

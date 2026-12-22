@@ -430,6 +430,46 @@ async def test_a_grant_that_cannot_be_written_says_so(
     ]
 
 
+@pytest.mark.asyncio
+async def test_the_owners_yes_replaces_an_earlier_backend_off_the_loop_and_outside_the_lock(
+    tmp_path, state, enabled, rows, monkeypatch
+) -> None:
+    """The card's grant restarts a backend spawned without the marker, after the write."""
+    import threading
+
+    from kiro_crew.apps import manager_records
+
+    loop_thread = threading.get_ident()
+    seen: list[tuple[int, int, bool]] = []
+
+    def _restart(name: str) -> None:
+        held = getattr(manager_records._record_lock_state, "held", {}).get(name, 0)
+        seen.append((threading.get_ident(), held, host_exec_granted(name)))
+
+    monkeypatch.setattr(host_exec_grants, "restart_backend_that_predates_marker", _restart)
+    task = _ask(tmp_path, state)
+    card = await _card(state)
+    assert await _decide(state, card, "approve", owner_principal()) == 200
+    assert await await_until(task, what="the call") == "granted"
+
+    assert len(seen) == 1
+    thread, held, granted = seen[0]
+    assert thread != loop_thread  # off the event loop
+    assert held == 0  # the record lock is released
+    assert granted is True  # the marker is on disk: the new spawn reads it
+
+
+@pytest.mark.asyncio
+async def test_a_refused_card_restarts_nothing(tmp_path, state, enabled, rows, monkeypatch) -> None:
+    restarts: list[str] = []
+    monkeypatch.setattr(host_exec_grants, "restart_backend_that_predates_marker", restarts.append)
+    task = _ask(tmp_path, state)
+    card = await _card(state)
+    assert await _decide(state, card, "reject", owner_principal()) == 200
+    assert await await_until(task, what="the call") == ""
+    assert restarts == []
+
+
 # ── an answer only the owner gives ──────────────────────────────────────────
 
 
