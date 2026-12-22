@@ -946,8 +946,14 @@ def deploy(
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
     on_main_fallback: Optional[Callable[[str], None]] = None,
+    create_only: bool = False,
+    on_tag_checked: Optional[Callable[[], None]] = None,
 ) -> DeployResult:
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
+
+    ``create_only`` is for a launch that drew a fresh tag: a stack that already has the
+    name is another launch's, so it raises :class:`TagInUse` and changes nothing.
+    ``on_tag_checked`` is called once the lookup found no stack with the name.
 
     By default the local source is packaged and uploaded only when Kiro Crew is
     running from a checkout; packaged installs use the template's public-repo
@@ -971,63 +977,81 @@ def deploy(
     and again after the refused stack is deleted: once it answers True, no new
     stack is created and the refusal is raised.
     """
-    if not dry_run:
-        aws.assert_human_action("cloudformation:CreateStack")
-    tag = validate_tag(tag)
-    profile = validate_profile(profile)
-    region = validate_region(region)
-    if subnet_id:
-        subnet_id = validate_subnet_id(subnet_id)
-    if allow_ssh_cidr:
-        allow_ssh_cidr = _validate_cidr(allow_ssh_cidr)
-    if repo:
-        repo = validate_field(repo, _REPO_SPEC) or ""
-    if ref:
-        ref = validate_field(ref, _REF_SPEC) or ""
-    if ami_id:
-        ami_id = validate_ami_id(ami_id)
-    extra_packages = normalize_extra_packages(extra_packages)
-    if ssm_kms_key_arn:
-        ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn)
+    try:
+        if not dry_run:
+            aws.assert_human_action("cloudformation:CreateStack")
+        tag = validate_tag(tag)
+        profile = validate_profile(profile)
+        region = validate_region(region)
+        if subnet_id:
+            subnet_id = validate_subnet_id(subnet_id)
+        if allow_ssh_cidr:
+            allow_ssh_cidr = _validate_cidr(allow_ssh_cidr)
+        if repo:
+            repo = validate_field(repo, _REPO_SPEC) or ""
+        if ref:
+            ref = validate_field(ref, _REF_SPEC) or ""
+        if ami_id:
+            ami_id = validate_ami_id(ami_id)
+        extra_packages = normalize_extra_packages(extra_packages)
+        if ssm_kms_key_arn:
+            ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn)
+        from kiro_crew.cloud import host_policy
+
+        # Check the edition's instance-role additions before anything reaches AWS: an
+        # invalid descriptor, or one that cannot be read, refuses the launch, dry run
+        # included. Every later read refuses the same way, so none can launch an
+        # instance without the required policies.
+        host_policy.instance_policy()
+        # The first AWS call. Nothing is asked of CloudFormation before it, so any failure
+        # up to and in it (a bad value, a refused, throttled or signed-out lookup) created
+        # nothing.
+        existing = None if dry_run else find_stack(tag, profile, region)
+    except Exception as exc:
+        raise _created_nothing(exc)
+    reused = existing is not None
+    if reused and create_only:
+        raise _created_nothing(TagInUse(tag))
+    if not dry_run and on_tag_checked is not None:
+        on_tag_checked()
 
     from kiro_crew.cloud import host_policy
     from kiro_crew.cloud import source as source_mod
 
-    # Check the edition's instance-role additions before anything reaches AWS: an
-    # invalid descriptor, or one that cannot be read, refuses the launch, dry run
-    # included. Every later read refuses the same way, so none can launch an
-    # instance without the required policies.
-    host_policy.instance_policy()
-
-    if ship_source is None:
-        ship_source = source_mod.find_repo_root() is not None
-        if not ship_source:
-            logger.info("no checkout found; the instance will clone the public repo")
-    # A public-repo clone with no explicit ref would install the template's
-    # `main`; pin this build's release tag instead so the instance can talk to
-    # this machine. The dry run stays offline (the probe is a network round
-    # trip), so its argv shows the ref only when the caller passed one.
-    # The same clone of a confirmed release tag of the public repository takes that
-    # release's signed prebuilt dashboard instead of building it on the instance.
-    dashboard_wheel_url = dashboard_wheel_sha256 = ""
-    if not ship_source and not ref and not dry_run:
-        ref = resolve_public_ref(repo)
-        if ref:
-            logger.info("the instance will install release tag %s", ref)
-            if repo in ("", PUBLIC_REPO_URL):
-                dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
-                    _REF_PROBE_TIMEOUT_SECONDS
+    try:
+        # Still before any create call: a failure here (no checkout read, the release
+        # lookup unreachable) created nothing either.
+        if ship_source is None:
+            ship_source = source_mod.find_repo_root() is not None
+            if not ship_source:
+                logger.info("no checkout found; the instance will clone the public repo")
+        # A public-repo clone with no explicit ref would install the template's
+        # `main`; pin this build's release tag instead so the instance can talk to
+        # this machine. The dry run stays offline (the probe is a network round
+        # trip), so its argv shows the ref only when the caller passed one.
+        # The same clone of a confirmed release tag of the public repository takes that
+        # release's signed prebuilt dashboard instead of building it on the instance.
+        dashboard_wheel_url = dashboard_wheel_sha256 = ""
+        if not ship_source and not ref and not dry_run:
+            ref = resolve_public_ref(repo)
+            if ref:
+                logger.info("the instance will install release tag %s", ref)
+                if repo in ("", PUBLIC_REPO_URL):
+                    dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
+                        _REF_PROBE_TIMEOUT_SECONDS
+                    )
+                if dashboard_wheel_sha256:
+                    logger.info("the instance will install the release's signed prebuilt dashboard")
+                else:
+                    logger.info("the instance will build the dashboard")
+            elif on_main_fallback is not None:
+                on_main_fallback(
+                    f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
+                    "installs the development build from main, which may not pair with this "
+                    "Kiro Crew."
                 )
-            if dashboard_wheel_sha256:
-                logger.info("the instance will install the release's signed prebuilt dashboard")
-            else:
-                logger.info("the instance will build the dashboard")
-        elif on_main_fallback is not None:
-            on_main_fallback(
-                f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
-                "installs the development build from main, which may not pair with this "
-                "Kiro Crew."
-            )
+    except Exception as exc:
+        raise _created_nothing(exc)
 
     if dry_run:
         # For the dry run we can't hit AWS for the VPC or account id, so show
@@ -1059,9 +1083,6 @@ def deploy(
             argv=argv,
         )
 
-    existing = find_stack(tag, profile, region)
-    reused = existing is not None
-
     # Ensure the SHARED, immutable instance permissions boundary exists (created
     # once by launcher code, not per-launch CFN — see source.ensure_instance_boundary
     # / cloud.iam). Every launch references it by its deterministic ARN; the
@@ -1071,25 +1092,31 @@ def deploy(
     #
     # `--ssm-kms-key` selects the opt-in KMS-session boundary instead;
     # without it the default boundary is the only one named, created or read.
-    if ssm_kms_key_arn:
-        boundary_arn = source_mod.ensure_instance_kms_boundary(profile, region)
-    else:
-        boundary_arn = source_mod.ensure_instance_boundary(profile, region)
-    # The edition's host policies, in the account the boundary ARN names (the one
-    # this launch resolved). Read once, before anything is uploaded, so the argv
-    # below cannot disagree with the check at the top or fail after the upload.
-    extra_managed_policy_arns = tuple(
-        host_policy.managed_policy_arns(_account_of_policy_arn(boundary_arn))
-    )
-    # A policy the account lacks would fail the role's attach with IAM's raw 404
-    # after the upload; refuse here instead, naming it.
-    host_policy.require_managed_policies(extra_managed_policy_arns, profile, region)
+    # Everything up to the deploy call creates no stack for this launch (the shared
+    # boundary is account-wide and kept, and the uploaded source is removed on the way
+    # out), so a failure there is marked as having created nothing.
+    try:
+        if ssm_kms_key_arn:
+            boundary_arn = source_mod.ensure_instance_kms_boundary(profile, region)
+        else:
+            boundary_arn = source_mod.ensure_instance_boundary(profile, region)
+        # The edition's host policies, in the account the boundary ARN names (the one
+        # this launch resolved). Read once, before anything is uploaded, so the argv
+        # below cannot disagree with the check at the top or fail after the upload.
+        extra_managed_policy_arns = tuple(
+            host_policy.managed_policy_arns(_account_of_policy_arn(boundary_arn))
+        )
+        # A policy the account lacks would fail the role's attach with IAM's raw 404
+        # after the upload; refuse here instead, naming it.
+        host_policy.require_managed_policies(extra_managed_policy_arns, profile, region)
 
-    # Package + upload the local source so the box installs from S3 (no GitHub
-    # access needed). Fall back to a git clone only if source shipping is off.
-    source_bucket = source_key = ""
-    if ship_source:
-        source_bucket, source_key = source_mod.upload_source(tag, profile, region)
+        # Package + upload the local source so the box installs from S3 (no GitHub
+        # access needed). Fall back to a git clone only if source shipping is off.
+        source_bucket = source_key = ""
+        if ship_source:
+            source_bucket, source_key = source_mod.upload_source(tag, profile, region)
+    except Exception as exc:
+        raise _created_nothing(exc)
 
     def _cleanup_uploaded_source() -> None:
         # A failed launch must leave nothing behind in S3 either (the object is
@@ -1118,10 +1145,11 @@ def deploy(
         # anything. A private hosted zone that shadows a download host makes the
         # bootstrap fail deterministically minutes later, blaming the wrong layer.
         assert_download_hosts_resolvable(vpc_id, profile, region)
-    except Exception:
+    except Exception as exc:
         _cleanup_uploaded_source()
-        raise
+        raise _created_nothing(exc)
     refused_zones: list[str] = []  # zones EC2 said have no capacity for the size
+    first_attempt = True
     while True:
         argv = build_deploy_argv(
             tag=tag,
@@ -1154,6 +1182,8 @@ def deploy(
         )
         if rc == 0 or "No changes to deploy" in (out + err):
             break
+        refused_create = first_attempt and aws.map_missing_action(err) in CREATE_REFUSED_ACTIONS
+        first_attempt = False
         # The `aws cloudformation deploy` error is generic ("Failed to
         # create/update the stack"); the real cause is in the stack's FAILED
         # events (which include the on-box bootstrap log tail).
@@ -1175,7 +1205,7 @@ def deploy(
                 picked = None
         if picked is None:
             _cleanup_uploaded_source()
-            raise ec2_failure.deploy_error(
+            error = ec2_failure.deploy_error(
                 rc=rc,
                 err=err,
                 failures=failures,
@@ -1184,6 +1214,7 @@ def deploy(
                 capacity_zones=refused_zones if zone is not None else [],
                 explicit_subnet=explicit_subnet,
             )
+            raise _created_nothing(error) if refused_create else error
         vpc_id, subnet_id, egress_kind = picked
 
     st = describe(tag, profile, region)
@@ -1202,6 +1233,40 @@ def deploy(
 # --- discovery / status -----------------------------------------------------
 
 
+#: The CloudFormation calls whose refusal, on the first deploy attempt, proves the
+#: launch created nothing: a denied create ends the call before any stack exists. A
+#: refused ``DescribeStacks`` is no proof here, since the CLI also reads the stack
+#: after the change set ran (a denied lookup before the deploy is caught at
+#: ``find_stack``), and neither is a refusal of a later call (``ExecuteChangeSet``,
+#: ``DescribeChangeSet``).
+CREATE_REFUSED_ACTIONS = frozenset(
+    {
+        "cloudformation:CreateChangeSet",
+        "cloudformation:CreateStack",
+    }
+)
+
+
+class TagInUse(RuntimeError):
+    """A fresh launch's tag names a stack that already exists; nothing was changed."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__(f"a stack named {stack_name(tag)} already exists; launch again")
+
+
+def _created_nothing(exc: BaseException) -> BaseException:
+    """Mark *exc*: this launch created no stack (``LaunchJob.created_nothing``)."""
+    try:
+        setattr(exc, "created_nothing", True)
+    except (AttributeError, TypeError):  # pragma: no cover - an exception without a dict
+        pass
+    return exc
+
+
+#: CloudFormation's answer for a stack that does not exist (``find_stack``).
+_STACK_NOT_FOUND = re.compile(r"Stack with id \S+ does not exist")
+
+
 def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[str, Any]]:
     """Return the CloudFormation stack summary for ``tag``, or None if absent.
 
@@ -1218,9 +1283,10 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
         timeout=_POLL_TIMEOUT,
     )
     if rc != 0:
-        # CloudFormation returns a ValidationError with this phrasing when the
-        # stack truly doesn't exist — that (and only that) means "absent".
-        if "does not exist" in err:
+        # CloudFormation's ValidationError for a stack that truly does not exist names
+        # the stack; only that means "absent". An expired SSO session also says "does
+        # not exist" ("Token for ... does not exist"), and must raise like any failure.
+        if _STACK_NOT_FOUND.search(err):
             return None
         missing = aws.map_missing_action(err)
         lead = f"could not query stack {stack_name(tag)}"

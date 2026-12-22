@@ -63,6 +63,12 @@ _READ_STAGE_DEPARTURES = {
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,
+    # Fail closed: a malformed host limit reads as its tightest value, never as the
+    # default, which may allow more than the owner wrote
+    # (``config/sections_app_hosts.fail_closed_app_hosts``).
+    ("app_hosts", "max_live_per_app"): 0,
+    ("app_hosts", "lifetime_hours"): 1,
+    ("app_hosts", "sizes"): [],
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
