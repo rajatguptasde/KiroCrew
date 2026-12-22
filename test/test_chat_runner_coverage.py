@@ -1038,6 +1038,39 @@ class TestSegmentFlushRecords:
             content, _ = self._flush([text])
             assert content == once
 
+    def test_a_delta_cut_before_a_doubled_quote_saves_the_text_after_tag(self):
+        """A ``$env:`` value cut where its doubled quote opens the next delta: the
+        delta writes ``[REDACTED: credential]``, the whole text masks on past it with
+        ``[REDACTED: credential and text after it]``, and the reply is saved with that
+        tag, not withheld over the tag's own words."""
+        from kiro_crew.security.redaction_structured.model import TEXT_AFTER_TAG
+
+        for deltas in (
+            ["Run $env:API_KEY = 'abcdefgh'", "'xyz'; ./deploy.ps1"],
+            ["Run $env:API_KEY='abcdefgh'", "'xyz'; ./deploy.ps1"],
+            ['{"command": "$env:API_KEY = \'abcdefgh\'', "'x'; run\"}"],
+        ):
+            content, _ = self._flush(deltas)
+            assert TEXT_AFTER_TAG in content and "abcdefgh" not in content, content
+        # A piece cut inside a JSON-escaped closing quote is read as the whole text reads it.
+        for value in ("abcdefgh1234", "your-api-key"):
+            content, _ = self._flush(
+                [f'Args {{"command": "$env:API_KEY=\\"{value}\\', '"; ./deploy.ps1", "n": 1}']
+            )
+            assert content != chat_runner._SEGMENT_UNCHECKED_TEXT and "abcdefgh1234" not in content
+        # A piece cut inside, or right after, the JSON string after the drive's string.
+        for text in (
+            '{"command": "$env:API_KEY = \\"ab`\\"cdefgh\\"; ./deploy.ps1", "cwd": "C:/w"}',
+            '{"command": "$env:API_KEY=\'ab\'\'cdefgh\'; ./deploy.ps1", "cwd": "C:/w"}',
+            '["pwsh", "-c", "$env:API_KEY = \'ab\'\'cdefgh\'; ./deploy.ps1", "-NoProfile"]',
+        ):
+            after = text.index('", "', text.index("$env:")) + 4
+            for cut in range(
+                after, min(i for i in range(after, len(text)) if text[i] in ":,]") + 1
+            ):
+                content, _ = self._flush([text[:cut], text[cut:]])
+                assert content != chat_runner._SEGMENT_UNCHECKED_TEXT and "cdefgh" not in content
+
     def test_many_glued_unrelated_placeholders_save_without_recursion(self):
         """1,100 glued placeholders for another host before a presigned link
         cut at ``&X-Amz-Signature``: the flush finishes and saves no signature."""

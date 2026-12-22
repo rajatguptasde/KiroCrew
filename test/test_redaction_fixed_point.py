@@ -21,8 +21,13 @@ from kiro_crew.discord.transport import DISCORD_CAPABILITIES
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.egress import channel_egress_parts
 from kiro_crew.messaging.renderer import _default_redactor, display_safe_for
+from kiro_crew.security.redaction import (
+    redact_credentials_and_spans,
+    redact_credentials_with_records,
+)
 from kiro_crew.security.redaction_structured import engine
 from kiro_crew.security.redaction_structured.encoded import TEXT_HOLD_MAX
+from kiro_crew.security.redaction_structured.model import TEXT_AFTER_TAG
 from kiro_crew.security.text_redaction import _STREAM_HOLDBACK_MAX
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
@@ -153,6 +158,82 @@ def test_a_tag_in_a_url_is_never_read_as_its_value() -> None:
         ):
             assert security.redact_credentials(text)[0] == text
             assert [span for span in engine.redact(text)[1] if span[3] == "secret"] == []
+
+
+def test_a_drive_value_masked_past_its_literal_is_tagged_so_everywhere() -> None:
+    """A PowerShell ``$env:`` value that is no plain literal is masked with the rest of its
+    line by the tag that says so: a fixed point of every reader, streamed as the whole text
+    is, and one credential record per tag; a plain literal keeps the credential tag."""
+    for text in (
+        "$env:API_KEY = 'ab''cdEFGH12'; Remove-Item -Recurse -Force $HOME",
+        "$env:API_KEY='\"'; Remove-Item -Recurse -Force $HOME",
+    ):
+        once = security.redact_credentials(text)[0]
+        assert once == text[: text.index("'") + 1] + TEXT_AFTER_TAG
+        assert security.redact_credentials(once)[0] == once
+        assert security.redact(once) == once
+        assert redact_for_display(once, _default_redactor) == (once, False)
+        for size in (1, 7, 64):
+            stream = security.StreamRedactor()
+            out = "".join(stream.feed(text[i : i + size]) for i in range(0, len(text), size))
+            assert out + stream.flush() == once
+        clean, _warnings, records = redact_credentials_with_records(
+            f"{text}\nexport API_KEY=FAKEfake0000TESTtest1111"
+        )
+        assert clean == f"{once}\nexport API_KEY={TAG}"
+        assert [record.ordinal for record in records] == [0, 1]
+    plain = "$env:API_KEY = 'FAKEfake0000TESTtest1111'"
+    assert security.redact_credentials(plain)[0] == f"$env:API_KEY = '{TAG}'"
+
+
+def test_a_caller_span_merged_with_a_drive_mask_keeps_its_tag() -> None:
+    """A caller span that overlaps a ``$env:`` value masked past its literal, inside the
+    mask or from before it, is written with the tag that says the text after it is hidden."""
+    text = "connect failed: $env:API_KEY = 'ab''cdefgh'; ./run.ps1 --header hdrVal9x"
+    inside = text.index("hdrVal9x")
+    assert redact_credentials_and_spans(text, [(inside, inside + 8)], TAG)[0] == (
+        security.redact_credentials(text)[0]
+    )
+    before = [(text.index("failed"), text.index("cdefgh"))]
+    assert redact_credentials_and_spans(text, before, TAG)[0] == f"connect {TEXT_AFTER_TAG}"
+
+
+def test_a_drive_mask_stops_only_at_an_assignment_read_as_one() -> None:
+    """A ``$env:`` value masked past its literal is not cut at an assignment whose quote
+    closes its own string (``'$env:API_KEY='``), and a zero-width character that opens it
+    is masked with it: masked once, the text is a fixed point, streamed as the whole text
+    is, with one credential record per tag."""
+    for text, once in (
+        (
+            "$env:PASSWORD = 'it''s-Secr3t'; Write-Host '$env:API_KEY=' $key; Write-Host 'done'",
+            f"$env:PASSWORD = '{TEXT_AFTER_TAG}",
+        ),
+        ("$env:DB_PASSWORD = '\u200b$env:X=\"\nabc", f"$env:DB_PASSWORD = '{TEXT_AFTER_TAG}\nabc"),
+        # Doubled only once the zero-width, soft-hyphen or terminal-control reading drops a
+        # character: that reading's mask wins, and so does its tag.
+        *(
+            (
+                f"true $env:API_KEY{eq}'{a}abcdefgh'{b}'more'; rm -rf ~/work",
+                f"true $env:API_KEY{eq}'{TEXT_AFTER_TAG}",
+            )
+            for eq in (" = ", "=")
+            for a, b in (("\u200b", "\u200b"), ("\u00ad", "\u00ad"), ("\x1b[0m", "x\b"))
+        ),
+    ):
+        clean, _warnings, records = redact_credentials_with_records(text)
+        assert clean == once
+        assert len(records) == 1
+        assert security.redact_credentials(once)[0] == once
+        for size in (1, 7, 64):
+            stream = security.StreamRedactor()
+            out = "".join(stream.feed(text[i : i + size]) for i in range(0, len(text), size))
+            assert out + stream.flush() == once
+    # A placeholder after a zero-width character is read as one on the next pass.
+    for zero_width in ("\u200b", "\u00ad"):
+        for eq in ("=", " = "):
+            text = "x" * 520 + f" $env:API_KEY{eq}'{zero_width}`\"\x1b"
+            once = security.redact_credentials(text)[0]
+            assert TEXT_AFTER_TAG in once and security.redact_credentials(once)[0] == once
 
 
 # ─── Display keeps inline code when no key is shown ───

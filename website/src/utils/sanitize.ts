@@ -240,7 +240,8 @@ class CredentialScan {
     let open = this.text[value] === '\\' ? value + 1 : value
     if (this.text[open] === '"' || this.text[open] === "'") open++
     if (this.text.startsWith('[REDACTED: credential]', open)
-      || this.text.startsWith('[REDACTED: encoded credential]', open)) return -1
+      || this.text.startsWith('[REDACTED: encoded credential]', open)
+      || this.text.startsWith('[REDACTED: credential and text after it]', open)) return -1
     if (value >= this.valueFrom && value < this.valueRun) return -1
     const end = this.runEnd(value, isNonSpace)
     this.valueFrom = value

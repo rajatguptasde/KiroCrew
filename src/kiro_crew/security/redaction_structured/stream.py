@@ -365,7 +365,7 @@ class StreamRedactor:
     def _start_discard(
         self, window: str, base: int, offset: int, resolved: list[Hit], tail_hit: Hit, tail: str
     ) -> str:
-        out = render(window, resolved, base, tail_hit.start) + TAG
+        out = render(window, resolved, base, tail_hit.start) + (tail_hit.tag or TAG)
         self._record(resolved, base, tail_hit.start, offset)
         self._open_span = (tail_hit.start + offset, tail_hit.rule_id, tail_hit.tier)
         self._mode = tail

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, fireEvent, act, within } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
-import { PREVIEW_CLOSE_MS, PREVIEW_OPEN_MS, REVEAL_MS } from '../components/RedactionCards'
+import { PREVIEW_CLOSE_MS, PREVIEW_OPEN_MS, REVEAL_MS, copyTextForRedactedCode, type CredentialRecord } from '../components/RedactionCards'
 
 /**
  * The hover/focus preview on a redaction marker: the rule in plain words, read
@@ -227,5 +227,14 @@ describe('Credential preview', () => {
     fireEvent.click(tag)
     expect(tag.getAttribute('aria-expanded')).toBe('false')
     expect(queryByTestId('credential-preview')).toBeNull()
+  })
+})
+
+describe('Copying a fenced block', () => {
+  it('reads the tag for a value masked with the text after it as one credential tag, in order', () => {
+    const record = (ordinal: number, label: string) => ({ ...cred({ ordinal, label }), reveal_id: null }) as CredentialRecord
+    const records = new Map([[4, record(4, 'API_KEY = ')], [5, record(5, 'API_KEY=')]])
+    const code = 'set ' + '[REDACTED: credential and text after it]' + '\nexport ' + CRED
+    expect(copyTextForRedactedCode(code, 4, records)).toBe('set API_KEY = <REDACTED>\nexport API_KEY=<REDACTED>')
   })
 })

@@ -1578,9 +1578,9 @@ export function RedactionCardSlot({ ids }: { ids: string }) {
 // ── markdown wiring ──────────────────────────────────────────────────────
 
 /** Every credential tag the redactor writes, in the order they occur. */
-export const CREDENTIAL_TAG_RE = /\[REDACTED: (?:encoded )?credential\]/g
+export const CREDENTIAL_TAG_RE = /\[REDACTED: (?:encoded credential|credential(?: and text after it)?)\]/g
 /** The same tags, for the injection pass's own scan. */
-const MARKER_RE = /\[REDACTED: (?:encoded )?credential\]/g
+const MARKER_RE = /\[REDACTED: (?:encoded credential|credential(?: and text after it)?)\]/g
 
 type HastParent = HastRoot | HastElement
 
