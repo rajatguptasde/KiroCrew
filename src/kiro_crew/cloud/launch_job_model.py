@@ -219,6 +219,9 @@ class LaunchJob:
     #: (``apps/host_pods_sdk.py``). A hint only: each is checked on the host before an
     #: ``up`` leaves it out of a bundle.
     app_pod_tips: list = field(default_factory=list)
+    #: An attached host's facts (``cloud/attach_engine.py``): its port, when and for which
+    #: app the owner attached it, the remote user, and the last preflight. ``{}`` otherwise.
+    attach: dict = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -292,6 +295,7 @@ class LaunchJob:
             "removal_error_detail": self.removal_error_detail,
             "removal_checks": self.removal_checks,
             "app_pod_tips": list(self.app_pod_tips),
+            "attach": dict(self.attach),
         }
 
     @classmethod
@@ -358,6 +362,7 @@ class LaunchJob:
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
+            attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
         )
 
 

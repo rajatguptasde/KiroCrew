@@ -57,7 +57,9 @@ class _Commands:
         handler = answer if callable(answer) else (lambda _argv, a=answer: a)
         self.rules.insert(0, (prefix, handler))
 
-    def __call__(self, argv: list, *, timeout: float = 600, cwd: str = "") -> Any:
+    def __call__(
+        self, argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False
+    ) -> Any:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
         for prefix, handler in self.rules:

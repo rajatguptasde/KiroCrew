@@ -929,6 +929,18 @@ of its own that stops itself at its deadline. A host without `base64`, `gunzip` 
 without a Python 3.7 or later, runs nothing (`no_tools`, `no_python`). The app acts only on
 a pod recorded on its own host's launch job.
 
+A machine the owner already has joins as an attached host (lane `ssh_attach`,
+[cloud](cloud.md) "Attached hosts") only through the owner's own dashboard session: the
+attach, list, check and detach routes refuse an app token and a teammate, and an attach
+needs `acknowledged: true` after the page showed the remote user it will run as. The
+destination passes `validate_ssh_host` and follows `--`; no argv weakens the owner's host
+key checking (an unknown key is confirmed in the owner's own terminal, the product never
+writes known hosts), agent and X11 forwarding are off, and a lax configuration is
+reported on the host row. The job never runs `sudo` there (`KCHP_SUDO=no`). A page
+attached for one app cannot check or detach another app's host (`not_this_app`), but the
+gateway cannot tell that page from the owner's Settings, so this is a guardrail recorded
+in the audit row, not a boundary between apps.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical

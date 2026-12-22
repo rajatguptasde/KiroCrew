@@ -102,6 +102,8 @@ _LIMITS_UNREADABLE_TEXT = (
 )
 #: Refused: no host of this app has that id (another's, the owner's, or none).
 UNKNOWN_HOST = "unknown_host"
+#: Refused: the lane's hosts are attached by the owner, not launched.
+ATTACH_ONLY = "attach_only"
 #: Failed: the launcher or the cloud call did not complete.
 HOST_FAILED = "host_failed"
 #: The audit row's error when a lane's teardown answered that it did not remove the host.
@@ -299,15 +301,20 @@ def _hc() -> Any:
 def offered_lanes() -> list[Any]:
     """The provisioner rows an app may launch on. Blocking (the seam read).
 
-    Every row the deployment offers, less a lane that asks the operator to confirm a
+    Every row the deployment offers, plus core's own attach lane
+    (``cloud/attach_engine.py``), less a lane that asks the operator to confirm a
     credential recipient, a lane whose crews core does not delete, and, on Windows, a
     lane that needs a POSIX host.
     """
+    from kiro_crew.cloud.attach_engine import ATTACH_REMOTE_PROVISIONER
     from kiro_crew.platform.provisioner_listing import offered_provisioners
 
     owner_only = _hc()._HOST_OWNER_ONLY_LANES
     rows = []
-    for row in offered_provisioners():
+    offered = list(offered_provisioners())
+    if all(r.id != ATTACH_REMOTE_PROVISIONER.id for r in offered):
+        offered.append(ATTACH_REMOTE_PROVISIONER)
+    for row in offered:
         if row.id in owner_only or str(getattr(row, "confirm_before_launch", "") or ""):
             continue
         if bool(getattr(row, "posix_only", True)) and sys.platform.startswith("win"):
@@ -325,13 +332,19 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
     ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). Every key is one the lanes in this repository fill.
+    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice"}``: the one
+    line the page shows before the owner confirms, with ``{user}`` the ``remote_user`` the
+    attach route answers; such a lane has no sizes. ``removal`` names what removing one of
+    its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
+    lanes in this repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
+    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
-    sizes = list(allowed_sizes)
+    attaches = getattr(lane, "attaches", False) is True
+    sizes = [] if attaches else list(allowed_sizes)
     label = str(getattr(lane, "label", "") or lane.id)
     return {
         "id": lane.id,
@@ -343,6 +356,8 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
         "default_size": sizes[0] if sizes else "",
+        "attach": {"notice": ATTACH_NOTICE} if attaches else False,
+        "removal": "detach" if attaches else "delete",
     }
 
 
@@ -366,8 +381,16 @@ def is_gone(job: Any) -> bool:
 
 
 def is_live(job: Any, app_name: str) -> bool:
-    """Whether *job* is a host *app_name* launched that may still be running."""
-    return bool(app_name) and job.launched_by == app_name and not is_gone(job)
+    """Whether *job* is a host *app_name* launched that may still be running.
+
+    An attached host is not one: it costs nothing here and counts against its own limit
+    (``app_hosts.max_attached_per_app``).
+    """
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    return (
+        bool(app_name) and job.launched_by == app_name and not is_gone(job) and not is_attached(job)
+    )
 
 
 def in_preflight(job: Any) -> bool:
@@ -425,7 +448,14 @@ def _owner_profile(job: Any) -> str:
 
 
 def host_view(job: Any) -> dict[str, Any]:
-    """What an app sees of one of its hosts: ids, states and times, never a credential."""
+    """What an app sees of one of its hosts: ids, states and times, never a credential.
+
+    ``removal`` is ``"detach"`` for an attached host and ``"delete"`` for a launch, and
+    ``attach`` is ``False`` for a launch, else :func:`_attach_view`.
+    """
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    attached = is_attached(job)
     error, error_detail, error_source = _error_fields(job)
     return {
         "job_id": job.id,
@@ -436,7 +466,11 @@ def host_view(job: Any) -> dict[str, Any]:
         "size_key": job.size_key,
         "label": job.label,
         "status": job.status,
-        "steps": [{"key": s.key, "label": s.label, "state": s.state} for s in job.steps],
+        "steps": (
+            []
+            if attached
+            else [{"key": s.key, "label": s.label, "state": s.state} for s in job.steps]
+        ),
         "tag": job.tag,
         "instance_id": job.instance_id,
         "signin_skipped": job.signin_skipped,
@@ -455,7 +489,39 @@ def host_view(job: Any) -> dict[str, Any]:
         "forget_allowed_at": forget_allowed_at(job),
         "pods": builtins.list(job.app_pods),
         "pods_offered": _pods_offered(job.provider_id),
+        "can_run_pods": _can_run_pods(job),
+        "removal": "detach" if attached else "delete",
+        "attach": _attach_view(job) if attached else False,
     }
+
+
+def _attach_view(job: Any) -> dict[str, Any]:
+    """An attached host's own facts: ``destination`` (as the owner typed it), ``port``
+    (``0``: the owner's ssh configuration's),
+    ``remote_user`` and ``hostname`` as ``ssh -G`` resolved them, ``host_key_checked``,
+    ``via_proxy``, ``attached_at`` and the last ``preflight`` (with ``driver`` and
+    ``driver_reason``), ``{}`` before the first."""
+    from kiro_crew.cloud.attach_engine import attach_port
+
+    facts = getattr(job, "attach", None) or {}
+    preflight = facts.get("preflight")
+    return {
+        "destination": str(job.profile),
+        "port": attach_port(job),
+        "remote_user": str(facts.get("user") or ""),
+        "hostname": str(facts.get("hostname") or ""),
+        "host_key_checked": facts.get("host_key_checked") is True,
+        "via_proxy": facts.get("via_proxy") is True,
+        "attached_at": facts.get("attached_at") or 0,
+        "preflight": dict(preflight) if isinstance(preflight, dict) else {},
+    }
+
+
+def _can_run_pods(job: Any) -> bool:
+    """Whether an ``up`` may be tried (``host_pods_sdk.can_run_pods``). Blocking."""
+    from kiro_crew.apps.host_pods_sdk import can_run_pods
+
+    return can_run_pods(job)
 
 
 def _pods_offered(provider_id: str) -> Any:
@@ -616,6 +682,7 @@ class AppHostsSDK:
 
     async def _limits(self, jobs: Sequence[Any]) -> dict[str, Any]:
         from kiro_crew.apps.host_pods_sdk import MAX_POD_PHASE_SECS, MAX_PODS_PER_HOST
+        from kiro_crew.apps.hosts_attach import attached_jobs
         from kiro_crew.cloud.host_pod_bundle import MAX_BUNDLE_BYTES
 
         cfg = await asyncio.to_thread(_limits)
@@ -625,6 +692,8 @@ class AppHostsSDK:
             "lifetime_hours": cfg.lifetime_hours if cfg is not None else 0,
             "sizes": builtins.list(cfg.sizes) if cfg is not None else [],
             "live": sum(1 for j in jobs if counts_against_limit(j, self._app_name)),
+            "max_attached_per_app": cfg.max_attached_per_app if cfg is not None else 0,
+            "attached": len(attached_jobs(builtins.list(jobs), self._app_name)),
             "max_pods_per_host": MAX_PODS_PER_HOST,
             "max_bundle_bytes": MAX_BUNDLE_BYTES,
             "max_pod_phase_secs": MAX_POD_PHASE_SECS,
@@ -816,6 +885,8 @@ class AppHostsSDK:
             provisioner = next((r for r in lanes if r.id == lane), None)
             if provisioner is None:
                 raise _refuse(row, UNKNOWN_PROVIDER, f"no lane {lane!r} is offered to apps")
+            if getattr(provisioner, "attaches", False):
+                raise _refuse(row, ATTACH_ONLY, "the owner attaches this lane's hosts")
             name, resolved_region = await asyncio.to_thread(
                 _resolve_profile, wanted_profile, wanted_region, row
             )
@@ -1266,11 +1337,18 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
     """
     from kiro_crew.apps.host_pods_sdk import close_job_forwards
     from kiro_crew.cloud import launch_job as lj
+    from kiro_crew.cloud.attach_engine import is_attached
     from kiro_crew.dashboard.cloud_launch_start import cancel_launch
 
     hc = _hc()
     if job.removed_at:
         return job
+    if is_attached(job):
+        # Removing an attached host detaches it: the machine is never deleted or changed.
+        from kiro_crew.apps.hosts_attach import detach
+
+        updated, _info = await detach(state, job, clean=False)
+        return updated
     if not job.terminal:
         # A launch still running: cancel it. Its rollback deletes the stack, and the
         # job then reads as gone; one whose rollback does not confirm stays live, and the
@@ -1540,6 +1618,7 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
 
 
 __all__ = [
+    "ATTACH_ONLY",
     "HOSTS_UNAVAILABLE",
     "HOST_FAILED",
     "HOST_LIMIT_REACHED",

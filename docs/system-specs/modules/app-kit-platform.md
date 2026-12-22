@@ -15070,9 +15070,13 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   (`host_pods_sdk.pods_offered`: `False`, or `{"send", "open"}`). A row is
   `hosts_sdk.lane_row`: plain descriptor data an app draws a one-step launch dialog from,
   `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
-  "default_size"}`, from `RemoteProvisioner.short_label`, `pod_transport` and
-  `billed_to_owner` (`False` when a lane does not say), and the owner's `app_hosts.sizes`
-  (the first is the default). Each key is one the lanes in this repository fill; a key
+  "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
+  `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
+  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches).
+  Since level 107, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
+  `removal` is `"detach"` on a lane that attaches, else `"delete"`; each host view carries
+  `removal` too and `attach` (`False`, or `{port, remote_user, hostname, host_key_checked,
+  via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
   `LaunchJob.app_pods`, written under the launch lock; every verb but `up` refuses another
   name (`unknown_pod`). Every `remove_host` pass on a host that may still run (the app's `remove`

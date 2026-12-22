@@ -734,6 +734,10 @@ async def api_cloud_launch_list(request: web.Request) -> web.Response:
 
     if teammate_passes_owner_gate(request):
         jobs = [j for j in jobs if j.provider_id not in _HOST_OWNER_ONLY_LANES]
+    # A machine attached for an app is not a launch (GET /api/hosts/attached lists them).
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    jobs = [j for j in jobs if not is_attached(j)]
     _audit("launch_list", "success")
     return web.json_response({"jobs": [j.to_dict() for j in jobs]})
 

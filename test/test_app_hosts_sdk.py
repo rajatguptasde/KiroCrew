@@ -365,7 +365,11 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "error",
         "pods",
         "pods_offered",
+        "can_run_pods",
+        "removal",
+        "attach",
     }
+    assert host["removal"] == "delete" and host["attach"] is False
     [row] = rows
     assert row["operation"] == "hosts.launch" and row["outcome"] == "allowed"
     assert row["resources"] == f"job={job.id} provider=aws_ec2 size=light"
@@ -384,7 +388,7 @@ def test_the_providers_leave_out_a_lane_that_asks_for_a_confirmation(
     monkeypatch.setattr(
         "kiro_crew.platform.provisioner_listing.offered_provisioners", lambda: lanes
     )
-    assert [p["id"] for p in _run(_sdk(state).providers())] == ["aws_ec2"]
+    assert [p["id"] for p in _run(_sdk(state).providers())] == ["aws_ec2", "ssh_attach"]
     assert _refused(_launch(state, provider_id="aws_fargate")) == hosts.UNKNOWN_PROVIDER
     assert _refused(_launch(state, provider_id="kiro_managed_env")) == hosts.UNKNOWN_PROVIDER
     monkeypatch.setattr(hc.sys, "platform", "win32")
@@ -448,6 +452,8 @@ def test_the_limits_come_from_the_owners_config(granted, rows, state, tmp_path) 
         "lifetime_hours": 2,
         "sizes": ["light", "light-x86"],
         "live": 0,
+        "max_attached_per_app": 3,
+        "attached": 0,
         "max_pods_per_host": 3,
         "max_bundle_bytes": 64 * 1024 * 1024,
         "max_pod_phase_secs": 1800,
@@ -913,10 +919,11 @@ def test_providers_say_profile_is_an_aws_profile_on_every_lane(
     )
     aws_profile = {"kind": "aws_profile"}
     answer = _run(_sdk(state).providers())
-    # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``); this test is
-    # about ``profile``.
+    # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``) and core's own
+    # attach lane comes last; this test is about ``profile``.
+    assert answer[-1]["id"] == "ssh_attach"
     picked = ("id", "kind", "label", "profile")
-    assert [{k: row[k] for k in picked} for row in answer] == [
+    assert [{k: row[k] for k in picked} for row in answer[:-1]] == [
         {"id": "aws_ec2", "kind": "aws_ec2", "label": "EC2", "profile": aws_profile},
         {"id": "other", "kind": "other", "label": "other", "profile": aws_profile},
     ]
@@ -938,6 +945,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "bills",
         "sizes",
         "default_size",
+        "attach",
+        "removal",
         "profile",
     }
     assert set(answer["limits"]) == {
@@ -945,6 +954,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "lifetime_hours",
         "sizes",
         "live",
+        "max_attached_per_app",
+        "attached",
         "max_pods_per_host",
         "max_bundle_bytes",
         "max_pod_phase_secs",
@@ -955,7 +966,9 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     assert [h["job_id"] for h in answer["hosts"]] == [host["job_id"]]
     first = rows[0]
     assert (first["operation"], first["outcome"]) == ("hosts.overview", "allowed")
-    assert first["resources"] == "providers=1 hosts=1"
+    assert (
+        first["resources"] == "providers=2 hosts=1"
+    )  # the built-in lane and core's own attach lane
     assert [r["operation"] for r in rows] == [
         "hosts.overview",
         "hosts.providers",
