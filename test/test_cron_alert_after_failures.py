@@ -409,6 +409,64 @@ async def test_an_uncounted_script_failure_still_alerts_on_the_default() -> None
     orch.slack.post_message.assert_awaited_once()
 
 
+def _bell_texts(orch: Any) -> list[tuple[str, str]]:
+    """``(title, body)`` per bell row, in order."""
+    rows: list[tuple[str, str]] = []
+    for name, args, _kwargs in orch.dashboard_state.mock_calls:
+        if name == "notify":
+            rows.append((args[1], args[2]))
+        elif name == "notification_bus.push":
+            rows.append((args[0].title, args[0].body))
+    return rows
+
+
+_SENT = [("Cron: watcher", "sounds")]
+_HELD_UNCOUNTED = [("Cron: watcher (no failure counted)", "no_sound")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("run", "alert_after", "pause_after", "bell"),
+    [
+        # alert_after below, equal to and above the pause limit, then pause off
+        ("counted", 1, 3, _SENT),
+        ("counted", 1, 1, _SENT),
+        ("counted", 3, 1, _SENT),
+        ("counted", 3, 0, [("Cron: watcher (failure 1 of 3)", "no_sound")]),
+        ("uncounted", 1, 3, _SENT),
+        ("uncounted", 1, 1, _SENT),
+        ("uncounted", 3, 1, _HELD_UNCOUNTED),
+        ("uncounted", 3, 0, _HELD_UNCOUNTED),
+        ("one-shot", 1, 3, _SENT),
+        ("one-shot", 1, 1, _SENT),
+        ("one-shot", 3, 1, _SENT),
+        ("one-shot", 3, 0, _SENT),
+    ],
+)
+async def test_only_a_counted_failure_takes_the_auto_pause_limit_past_the_threshold(
+    run: str, alert_after: int, pause_after: int, bell: list[tuple[str, str]]
+) -> None:
+    orch = _orchestrator()
+    job = _job(alert_after_failures=alert_after, auto_pause_after_failures=pause_after)
+    if run == "one-shot":
+        job.schedule = CronSchedule(kind="at", at_ts=1767225600.0)
+    with patch.object(gw, "sel", lambda: MagicMock()):
+        if run == "counted":
+            job.record_failure()
+        await orch._alert_cron_failure(job, "unavailable", uncounted=run != "counted")
+    assert _bell(orch) == bell
+    sent = bell[0][1] == "sounds"
+    assert orch.slack.post_message.await_count == int(sent)
+    [(title, body)] = _bell_texts(orch)
+    told = [body, *([orch.slack.post_message.await_args.args[1]] if sent else [])]
+    said = "Run failed" if run == "counted" else "no failure counted"
+    assert all(said in text for text in told)
+    if run != "counted":
+        assert not any(
+            "failure 1 of" in t or "Run failed" in t or "held until" in t for t in [title, *told]
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail", [_script_failure, _agent_failure])
 async def test_a_held_failure_is_audited(fail, tmp_path, monkeypatch) -> None:
