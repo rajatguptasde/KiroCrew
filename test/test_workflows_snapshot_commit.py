@@ -9,7 +9,7 @@ import pytest
 from test_workflows_private_execution import world as _world
 
 from kiro_crew import atomic_write as atomic
-from kiro_crew.task_models import Project
+from kiro_crew.task_models import Project, Task
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.testing.wait import await_until
 from kiro_crew.workflow_memory import TaskSnapshotError, WorkflowScope
@@ -323,7 +323,7 @@ async def test_plan_admission_failure_rolls_back(world, tmp_path, monkeypatch, p
 async def test_failed_retry_admission_does_not_leave_a_running_task(world, tmp_path, monkeypatch):
     runner = _runner(world, tmp_path / "tasks")
     private = await _private(world, "retry")
-    private.status = "failed"
+    private.status, private.tasks = "failed", [Task(1, "a", "d")]  # a run with no steps is refused
     runner._runs[private.task_id] = private
     await runner._apersist_runs()
     _fail_io(monkeypatch, runner._runs_path(), "replace")
