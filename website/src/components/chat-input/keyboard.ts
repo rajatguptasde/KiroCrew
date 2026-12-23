@@ -15,6 +15,7 @@ import type { MentionKeyMods } from './props'
 import type { ComposerEscapeKey } from './optimizeEscape'
 import { applyTextareaListBreak, isAndroid, writeTextareaEdit } from './listContinuation'
 import { listIndentEdit } from '../composerListIndent'
+import { handleTextareaLineEdgeKey } from '../lineEdgeKey'
 
 /* The composer's keyboard and focus: autofocus on a session switch, the
    global `/` shortcut, the textarea's keydown (raw paste, undo, token keys,
@@ -111,7 +112,7 @@ export function useComposerFocus({ autoFocusKey, disabled, isMobile, composerCon
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
 
-export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey }: {
+export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, mirrorRef, pasteBlocksRef, escapeKey }: {
   rawPasteRef: React.MutableRefObject<boolean>
   handleUndoKey: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
   endUndoBurst: () => void
@@ -133,6 +134,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
   promptHistory: ReturnType<typeof usePromptHistory>
   valueRef: React.MutableRefObject<string>
   inputRef: React.RefObject<HTMLTextAreaElement>
+  mirrorRef: React.RefObject<HTMLDivElement>
   pasteBlocksRef: React.RefObject<PasteBlock[]>
   /** A bare Escape with the prompt box focused: cancel an in-flight optimize
    *  (optimizeEscape.ts). Returns true when it claimed the key, so the handler
@@ -189,6 +191,8 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     // Enter/history, so edits on or around a token never reach the default
     // textarea handling.
     if (handleTokenKey(e)) return
+    // macOS Home / End, which also keeps the caret out of a token.
+    if (handleTextareaLineEdgeKey(e, mirrorRef.current, pasteBlocksRef.current ?? [])) return
     // Atomic file-mention handling: Backspace/Delete on or next to a staged
     // `@mention` removes the whole mention as one unit, so an edit never
     // leaves a half-reference whose chip then silently unstages (#14675). Runs
@@ -313,7 +317,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       e.metaKey || e.ctrlKey || e.altKey || e.shiftKey
     ) return
     promptHistory.recall(e, { sentMessages, current: valueRef.current, blocks: pasteBlocksRef.current ?? [], onChange, onBlocksChange: onPasteBlocksChange, inputRef })
-  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey])
+  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, mirrorRef, pasteBlocksRef, escapeKey])
 }
 
 /** The `beforeinput` inputTypes the mention value-change seam handles: a
