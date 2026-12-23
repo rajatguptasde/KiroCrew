@@ -211,7 +211,8 @@ def _sanitize_imported_crons(
 
     Four rules, each closing a different way an archive can act on the host:
 
-    1. A job that is not an object, or whose ``schedule`` is not one, is DROPPED.
+    1. A job that is not an object, whose ``schedule`` is not one, or that the
+       scheduler's loader rejects (``record_load_error``) is DROPPED.
        ``CronService._load`` skips such a record with a warning on every load and
        the store keeps it, never running — dead weight only the log mentions.
        Dropping it at import, with the drop REPORTED to the user, keeps an
@@ -336,6 +337,7 @@ def _sanitize_cron_text(
     """Apply the four rules of :func:`_sanitize_imported_crons` to the bytes read once."""
     # Imported here, as the create doors do: a module-scope import would bind the
     # name into the portability facade's mirrored surface.
+    from kiro_crew.cron_service.store import record_load_error
     from kiro_crew.mcp_cron import _command_cron_platform_refusal
 
     try:
@@ -388,6 +390,7 @@ def _sanitize_cron_text(
             or not all(isinstance(job.get(f), str) for f in ("id", "name", "message"))
             or not isinstance(job.get("schedule"), dict)
             or not isinstance(job["schedule"].get("kind"), str)
+            or record_load_error(job) is not None
         ):
             dropped.append(_name_of(job))
             changed = True

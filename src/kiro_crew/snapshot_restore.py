@@ -760,11 +760,15 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
     nothing, so refusing would only fail every other component of the restore.
 
     Only structure is checked, not schema: field-level checks would duplicate each
-    consumer's validation and refuse bundles those consumers accept. For the same reason
+    consumer's validation and refuse bundles those consumers accept. The one field-level
+    check is the consumer's own: each `crons.json` job is handed to the scheduler's
+    loader, which skips an entry it cannot build. For the same reason
     a leading byte-order mark is accepted where the file's readers accept one, and
     `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
     scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
+    from kiro_crew.cron_service.store import record_load_error
+
     try:
         if src.name in _BYTES_PARSED_JSON_OBJECTS:
             parsed = json.loads(src.read_bytes())
@@ -824,6 +828,13 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
                     f"{type(entry).__name__}, not an object.\n"
                     "   Refusing to restore it over live state: its reader reads fields "
                     "off each entry and would fail partway through."
+                )
+            if label == CRONS_HOME_FILE and (error := record_load_error(entry)) is not None:
+                raise SourceComponentUnsound(
+                    f"{label} in this snapshot has a job the scheduler cannot load: '{key}[{i}]' "
+                    f"(id={entry.get('id')!r}, name={entry.get('name')!r}): {error!r}.\n"
+                    "   Refusing to restore it over live state: that job would never run. Fix or "
+                    "remove it in the snapshot, or leave crons out with --components."
                 )
 
 

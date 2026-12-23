@@ -705,7 +705,8 @@ disabled and dropped names, and where to switch each back on (Schedules, Hooks).
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
 prints it in its own group with the advice to recreate it as a script or message cron, and
-the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. The jobs the
+dashboard import drops are in `rejected_crons`, which the import card names as an error. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
