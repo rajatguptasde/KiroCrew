@@ -217,8 +217,8 @@ There are 49 Public operations, counted by method and path, and three more below
 | GET | `/v1/crew/bots/{id}/reports` | `bots:read` | — | 1b, preview | A Bot's weekly and monthly reports |
 | POST | `/v1/crew/bots/{id}/wake` | `bots:wake` | — | 1b, preview | Wake a Bot; the body carries only a reference number |
 | GET | `/v1/crew/chats` | `chats:list` | — | 1b, preview | The user's chats on this Kiro Crew, metadata only (proposed amendment, 2026-12-06) |
-| GET | `/v1/crew/chats/{chat_id}/items` | machine owner only (no scope yet) | — | 1b, preview | A chat's messages as `message` items and its tool calls as `mcp_call` items, an approval shown on its call, the texts redacted as the dashboard sends them. While a turn runs, its own rows are left out until it ends. An id the chat list would not list to the caller is answered as an unknown id, and a chat whose running turn's rows cannot be told apart is answered 409 `chat_busy` (proposed amendment, 2026-12-15, amended 2026-12-16). Each item names its row's time in `crew.ts`, and a tool call its `crew.tool_call_id` (proposed amendment, 2026-12-17) |
-| GET | `/v1/crew/chats/{chat_id}/stream` | machine owner only (no scope yet) | — | 1b, preview | The running turn of a dashboard chat as Server-Sent Events of the Responses subset, one `message` item per text segment and, between them in turn order, one `mcp_call` item per tool call and one `mcp_approval_request` item, with its `apr_` id, per approval the turn raises (proposed amendment, 2026-12-17). `sequence_number` counts within the run of the turn; `response_id` (the id in `response.created`) with `starting_after=N` resumes that run after event N, and a `response_id` that is not the running turn's is 410 `response_ended`. Nothing is stored: when no turn runs the answer is 404 `turn_not_running`, and the chat's items hold the reply. An id the chat list would not list to the caller is answered as an unknown id (proposed amendment, 2026-12-15) |
+| GET | `/v1/crew/chats/{chat_id}/items` | machine owner only (no scope yet) | — | 1b, preview | A chat's messages as `message` items and its tool calls as `mcp_call` items, an approval shown on its call, the texts redacted as the dashboard sends them. While a turn runs, its own rows are left out until it ends. An id the chat list would not list to the caller is answered as an unknown id, and a chat whose running turn's rows cannot be told apart is answered 409 `chat_busy` (proposed amendment, 2026-12-15, amended 2026-12-16). Each item names its row's time in `crew.ts`, and a tool call its `crew.tool_call_id` (proposed amendment, 2026-12-17). A tool call also carries what its engine said of it: `crew.kind`, `crew.status` (`pending`, `in_progress`, `completed` or `failed`), `crew.input`, `crew.diffs`, `crew.locations`, `crew.output_truncated` and `crew.output_bytes` ([tool call details](#35-tool-call-details-proposed-amendment-2026-12-23), proposed amendment, 2026-12-23) |
+| GET | `/v1/crew/chats/{chat_id}/stream` | machine owner only (no scope yet) | — | 1b, preview | The running turn of a dashboard chat as Server-Sent Events of the Responses subset, one `message` item per text segment and, between them in turn order, one `mcp_call` item per tool call and one `mcp_approval_request` item, with its `apr_` id, per approval the turn raises (proposed amendment, 2026-12-17). `sequence_number` counts within the run of the turn; `response_id` (the id in `response.created`) with `starting_after=N` resumes that run after event N, and a `response_id` that is not the running turn's is 410 `response_ended`. Nothing is stored: when no turn runs the answer is 404 `turn_not_running`, and the chat's items hold the reply. An id the chat list would not list to the caller is answered as an unknown id (proposed amendment, 2026-12-15). Each `mcp_call` item carries the same tool call details as the chat's items, each `mcp_approval_request` item names its call and the options the engine offered, and the last event's `Response` says in `crew.stop_reason` why the engine ended the turn ([tool call details](#35-tool-call-details-proposed-amendment-2026-12-23), proposed amendment, 2026-12-23) |
 | GET | `/v1/crew/artifacts` | `artifacts:read` | — | 1b, preview | List the grant's artifacts |
 | POST | `/v1/crew/artifacts` | `artifacts:write` | — | 1b, preview | Create an artifact |
 | GET | `/v1/crew/artifacts/{id}` | `artifacts:read` | — | 1b, preview | Read one |
@@ -523,6 +523,37 @@ Owner operations for channels and boards:
 | GET | `/v1/crew/owner/channel-invitations` | owner | 3 | Invitations for the owner's Bots |
 | POST | `/v1/crew/owner/channel-invitations/{invitation_id}/decision` | owner | 3 | Accept or decline an invitation |
 | POST | `/v1/crew/owner/boards/{board_id}/items/{item_id}/steer` | owner | 2 | Tell a worker something |
+
+#### 3.5 Tool call details (proposed amendment, 2026-12-23)
+
+Waiting for a maintainer's sign-off. A client that shows the owner's chat needs more of a tool call
+than its name and its texts: whether it failed, which files it touched, what it changed. The engines
+already say this over the Agent Client Protocol (ACP), so the gateway passes it on, under the names and
+values ACP gives it. The fields are added under `crew`; no field changes its meaning, and a top-level
+`status` still says whether a call or a turn ended, not how.
+
+| Where | Field | Meaning |
+|---|---|---|
+| `mcp_call`, in the chat's stream and its items | `crew.tool_call_id` | The engine's id of the call |
+| | `crew.kind`, `crew.status` | The kind of tool, and the engine's last status of the call: `pending`, `in_progress`, `completed` or `failed` |
+| | `crew.input`, `crew.input_truncated` | The input object. Null with `input_truncated` true when it is over 1,000,000 bytes of JSON, the limit the input's text form already has, or 10,000 keys and values |
+| | `crew.diffs`, `crew.locations` | The edits (`path`, `old_text`, `new_text`) and the files (`path`, `line`), each up to 262,144 bytes a call. An edit past that keeps its path and has null texts |
+| | `crew.output_truncated`, `crew.output_bytes` | Whether the output was cut, and the size of the output text the engine sent, redacted, images not counted. The size is null when the engine marked that output as cut |
+| The stream's `Response` | `crew.stop_reason` | Why the engine ended the turn, in its own word |
+| `mcp_approval_request` in the stream, and the Owner approval | `crew.tool_call_id`, `crew.options` | The call the approval is for, and the options the engine offered (`id`, `kind`, `label`). They are for display: an answer is still `allow` or `deny` |
+| The Owner approval | `crew.chat` | The chat that raised it, by the id `GET /v1/crew/chats` lists |
+
+1. A field the engine did not give is null, and so is every field of a call saved before this
+   amendment. Nothing is guessed: a call whose output reads like an error is `failed` only when the
+   engine said so. Old chats are not migrated.
+2. The input is redacted value by value, names too, by the redactor the texts go through. A part it
+   cannot settle is replaced by a mark and never sent. A path is shown as the texts already show it.
+3. A call that was denied, cancelled or interrupted keeps the last status the engine gave it. When the
+   gateway itself ended the turn, `crew.stop_reason` is null.
+4. Only the machine owner gets these fields. `POST /v1/responses` and the routes an app credential
+   can call do not have them, and an app reads the feature `tool_call_details` of
+   `GET /v1/crew/capabilities` as `false`.
+5. An approval's three fields are kept in memory only, so they are null after a gateway restart.
 
 ### 4. Errors, request id, quota headers, idempotency
 

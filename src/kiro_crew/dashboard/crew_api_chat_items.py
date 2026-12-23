@@ -66,7 +66,12 @@ row's ``ts`` as the dashboard's chat rows carry it, copied unchanged (``null`` w
 row has none), so a reader can place the item among the rows it reads from ``/api``; a
 call's is the ``ts`` of the row that opened it. An ``mcp_call``'s ``crew.tool_call_id``
 is the call's ``meta.tool_call_id`` (``null`` when it names none), the key the
-dashboard gives a tool row's live state.
+dashboard gives a tool row's live state. Beside it are the fields the engine gave the
+call (``crew_tool_data.FIELDS``): its ``kind``, its own ``status`` word (``failed``
+included, which the top-level fields do not tell), its ``input``, ``diffs`` and
+``locations``, and whether the output was cut and how long it was. Each is ``null`` when
+the engine did not give it, and all are for a row saved before they were kept. A call
+that never ended keeps the last status the engine gave.
 
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
@@ -74,6 +79,7 @@ Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import hmac
 import json
@@ -91,6 +97,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _bad, _Invalid
+from kiro_crew.dashboard.crew_tool_data import META_KEY, fields, saved_fields
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -336,7 +343,32 @@ def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
             "ts": _ts(row, owner),
             "tool_call_id": _redacted(_call_id(row), owner=owner) or None,
         },
+        _SAID: [meta.get(META_KEY)],
     }
+
+
+#: The key an item holds, until :func:`_say` takes it, what its rows saved of the call.
+_SAID: Final = "_said"
+
+
+def _say(items: list[dict[str, Any]], owner: bool) -> None:
+    """Give each tool call of *items* what the engine said of it (``crew_tool_data``):
+    null for a row saved before it was kept. Only the items an answer holds need it.
+    Blocks: it redacts every text."""
+    redact = functools.partial(_redacted, owner=owner)
+    for item in items:
+        rows = item.pop(_SAID, None)
+        if rows is None:
+            continue
+        said = fields(None)
+        for row in rows:
+            shown = saved_fields(row, redact)
+            said.update({k: v for k, v in shown.items() if v is not None})
+            # These two are said together: null is an answer beside the first.
+            for flag, value in (("input_truncated", "input"), ("output_truncated", "output_bytes")):
+                if shown[flag] is not None:
+                    said[value] = shown[value]
+        item["crew"].update(said)
 
 
 def _call_id(row: dict[str, Any]) -> str:
@@ -386,6 +418,7 @@ def _items(
                 # The same call again (its result landed): what the newer row holds wins.
                 newer = _tool_item(row, owner)
                 calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
+                calls[call][_SAID] += newer[_SAID]
                 continue
             else:
                 item = {"id": _id("mcp_", row), **_tool_item(row, owner)}
@@ -492,6 +525,8 @@ async def _list_items(request: web.Request) -> web.Response:
         )
     logger.debug("Crew API chat items: chat=%s items=%d", named, len(items))
     try:
+        page = _page(items, limit, newest_first, after)
+        await asyncio.to_thread(_say, page["data"], _owner_own_dashboard(request))
         return web.json_response(_within_budget(items, limit, newest_first, after))
     except _Invalid as invalid:
         return _bad(request, str(invalid))

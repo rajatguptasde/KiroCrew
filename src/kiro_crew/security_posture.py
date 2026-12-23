@@ -68,6 +68,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
         "redaction_seams.py",
+        # It hands a call's fields to `dashboard/crew_tool_data.py`, the registered sink,
+        # and counts the bytes of a result's redacted text; it emits no text itself.
+        "dashboard/chat_tool_data.py",
         # Pinned memory redacts a pinned record's text before it goes into the
         # agent's prompt, as recalled memory is; the module emits nothing off the
         # host.

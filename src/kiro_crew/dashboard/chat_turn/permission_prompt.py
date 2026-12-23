@@ -555,6 +555,10 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard.crew_tool_data import hold_options
+
+    hold_options(fut, getattr(event, "engine_options", None))
     if _override_offer is not None:
         # The card shows its rule key redacted; a YOLO sweep reads the stop of the
         # rule that drew it by the exact key, kept with the future in memory only.

@@ -1102,6 +1102,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before it is cut. The dashboard's own view is unchanged.",
     ),
     (
+        "Crew API tool call details",
+        "dashboard/crew_tool_data.py",
+        "What the engine said of a tool call and of an approval's options, served to the "
+        "machine owner in GET /v1/crew/chats/{chat_id}/stream and .../items and in the owner's "
+        "approvals: the input object, the edits, the paths, the kind and the stop reason. The "
+        "whole value is redacted as one text and each string of it alone, names too, and a "
+        "string is served only when both leave it standing, so a secret split over several "
+        "values is not. What cannot be settled is dropped and marked.",
+    ),
+    (
         "Crew API chat list",
         "dashboard/crew_api_chat_rows.py",
         "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
