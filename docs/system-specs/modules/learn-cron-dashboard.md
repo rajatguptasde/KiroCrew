@@ -7035,7 +7035,16 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    later" lines name **Settings > Agent Harness** (`/settings/agent`), where
    the same switch lives after setup, so a user who set up with a non-Kiro
    agent can reach it (the old `/developer?tab=agent-backend` link redirects
-   there);
+   there). Every setup screen the owner sees while the LTS gate is open, other
+   than the retry screen of a status read that failed, ends with **Open Settings**, which opens the app on that page
+   (`KiroPrerequisiteSettingsExit.tsx`), and, while an update is waiting (read from
+   `GET /api/status`, hidden by "Remind me about updates" as the top-bar pill
+   is), a line naming it (never by the running version), or its step (downloading, installing, ready, armed), with
+   **Open update settings** (`/settings/about`). A
+   failed read or release check (the gateway's or the desktop app's) says "Couldn't check for updates." there instead of nothing. Both
+   last for that page load and save nothing: the app stays open, Import setup and
+   the tour stay closed, and a reload shows the setup screen again while no agent
+   is ready;
 3. shows the Linux/macOS or Windows one-line Kiro CLI install command to copy,
    and links to Kiro's official setup page (`OFFICIAL_INSTALL_DOCS_URL`,
    `https://kiro.dev/cli/`). On a Linux host without `unzip`, which the
