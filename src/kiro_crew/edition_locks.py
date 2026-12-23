@@ -192,12 +192,12 @@ def effective_previews(cfg: Any, previews: Any) -> Any:
         return previews
     from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_DEFAULT_ON
 
-    if any(name in previews for name in FEATURE_PREVIEW_DEFAULT_ON) and _previews_unread(cfg):
+    if any(name in previews for name in FEATURE_PREVIEW_DEFAULT_ON) and previews_unread(cfg):
         return {k: v for k, v in previews.items() if k not in FEATURE_PREVIEW_DEFAULT_ON}
     return previews
 
 
-def _previews_unread(cfg: Any) -> bool:
+def previews_unread(cfg: Any) -> bool:
     """Whether the load that built *cfg* could not read a config layer cleanly, so the
     owner's own value of a default-on preview is not known: the one answer every reader
     of such a preview takes (``effective_previews``).

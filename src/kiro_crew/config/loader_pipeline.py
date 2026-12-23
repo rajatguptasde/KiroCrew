@@ -399,7 +399,7 @@ class ConfigDocument:
     overlay_unreadable: bool = False
     #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
     #: but reads as absent: a link whose target is gone. Only a default-on preview
-    #: reads it (``edition_locks._previews_unread``); every other setting loads as
+    #: reads it (``edition_locks.previews_unread``); every other setting loads as
     #: when the file is absent.
     layer_unread: bool = False
     #: The base document's copy of each top-level section the overlay touched.

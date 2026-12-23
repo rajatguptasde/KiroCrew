@@ -2,7 +2,8 @@
 
 // Stopping the desktop agent's run from the shell itself, for when the panel
 // cannot: its renderer died, it closed, it navigated away, or it is hung and
-// cannot hear the tray's Stop.
+// cannot hear the tray's Stop. The same signed-in read of the state tells the
+// shell whether the feature preview is on.
 //
 // Each request is signed in with a token minted for this call (the same
 // `mintLocalToken` the panel's own sign-in uses, which mints only for a gateway
@@ -78,6 +79,15 @@ function createRunStopper({
   }
 
   /**
+   * Whether the gateway says the Ask Kiro Crew feature preview is on. An
+   * answer that cannot be read is no. Never rejects.
+   */
+  async function previewOn() {
+    const state = await call("GET", STATE_PATH);
+    return Boolean(state) && typeof state === "object" && state.preview === true;
+  }
+
+  /**
    * Stop the run. Resolves `true` once the run is known not to be going: the
    * stop answered with a run that is not going, or, when the stop failed, a
    * read of the state says so. `false` otherwise. Never rejects.
@@ -87,7 +97,7 @@ function createRunStopper({
     return runNotGoing(await call("GET", STATE_PATH));
   }
 
-  return { stop };
+  return { stop, previewOn };
 }
 
 module.exports = { createRunStopper, runNotGoing, STOP_PATH, STATE_PATH, REQUEST_TIMEOUT_MS };

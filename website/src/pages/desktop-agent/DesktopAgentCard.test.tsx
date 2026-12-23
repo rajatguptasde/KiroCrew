@@ -10,6 +10,7 @@ import { renderWithProviders } from '../../test/helpers'
 import { grants } from '../../test/computerUseSetupFixtures'
 import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
 import { i18nT } from '../../i18n/t'
+import { PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 import DesktopAgentCard, { type DesktopAgentCardProps } from './DesktopAgentCard'
 
 const HANDOFF = i18nT('components.askAgent.ask_the_agent')
@@ -40,6 +41,7 @@ function installBridge({ offered = true, mic = 'not-determined' as DesktopAgentM
     claimMic: vi.fn(),
   }
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   return bridge
 }
 
@@ -76,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   delete window.desktopAgentAPI
   delete window.computerUseGrantAPI
+  localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
   vi.restoreAllMocks()
 })
 

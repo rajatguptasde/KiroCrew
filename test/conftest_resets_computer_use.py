@@ -40,7 +40,8 @@ def _fresh_computer_use_driver_runtime():
     which window, when a model capture last returned an image, the key fold the routes
     install and every hub's listener. A later test on the same worker would otherwise
     send through an earlier test's senders, or read its model image as the macOS
-    capture consent. ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
+    capture consent. The panel's routes remember what the last complete config read said
+    about their preview (``_preview_read``). ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
     latch, whose run keeps a poll thread, and ``desktop_agent.identity._lookups`` the
     lookups a dashboard app installed; left over, a later test would read an earlier
     test's run or slots. A test that never imported a module pays one dict lookup.
@@ -74,6 +75,9 @@ def _fresh_computer_use_driver_runtime():
         source = sys.modules.get("kiro_crew.computer_use.live_source")
         if source is not None:
             source._shared_driving = source.DrivingRegistry()
+        panel = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_desktop_agent")
+        if panel is not None:
+            panel._preview_read = False
         hold = sys.modules.get("kiro_crew.computer_use.desktop_agent.hold")
         if hold is not None:
             hold._HOLD.reset()

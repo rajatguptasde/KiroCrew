@@ -5,12 +5,14 @@
  * runs only where the bridge exists, so a plain browser asks nothing.
  */
 import { useCallback, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
 import { DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../api/desktopAgentStateQuery'
 import { announceShortcutRecording, useCancelWhenAnotherRecorderStarts } from './useExclusiveShortcutRecording'
 import { useAcceleratorCapture } from './useGlobalHotkey'
+import { usePreviewFlag } from './usePreviewFlag'
+import { PREVIEW_ASK_KIRO_CREW } from '../utils/previewFlags'
 
 export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 export const DESKTOP_AGENT_MIC_QUERY_KEY = ['desktop-agent-mic'] as const
@@ -28,16 +30,27 @@ export function useDesktopAgentConfig(): DesktopAgentConfig | null {
     // `enabled` holds the query back without the bridge.
     queryFn: () => bridge!.getConfig(),
     enabled: !!bridge,
-    staleTime: Infinity,
+    // "Not offered" may be a read that failed: the next page that asks reads again.
+    staleTime: query => (query.state.data?.offered ? Infinity : 0),
     retry: false,
   })
   return bridge && data ? data : null
 }
 
-/** True when this window may show the desktop agent's setup: the bridge exists and
- *  the app spawned the gateway it loads. */
+/** True when this window may show the desktop agent's setup: its feature preview is
+ *  on, the bridge exists and the app spawned the gateway it loads. */
 export function useDesktopAgentOffered(): boolean {
-  return useDesktopAgentConfig()?.offered === true
+  const preview = usePreviewFlag(PREVIEW_ASK_KIRO_CREW)
+  return useDesktopAgentConfig()?.offered === true && preview
+}
+
+/** Have the app read the feature preview again, which it does on each config read,
+ *  and keep its answer. Each call asks, so the last one follows the last change. */
+export function rereadDesktopAgentConfig(queryClient: QueryClient): void {
+  desktopAgentBridge()?.getConfig().then(
+    config => { queryClient.setQueryData(DESKTOP_AGENT_CONFIG_QUERY_KEY, config) },
+    () => {},
+  )
 }
 
 /** macOS's microphone reading for the app. Never prompts; `unknown` when unread. */

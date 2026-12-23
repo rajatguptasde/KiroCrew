@@ -245,7 +245,7 @@ declare global {
 
   /** The desktop agent's shortcut and setup, as the app holds them
    *  (electron-store `desktopAgent.*`). `offered` is false when this app did
-   *  not spawn the gateway the window loads. */
+   *  not spawn the gateway the window loads, or its feature preview is off. */
   interface DesktopAgentConfig {
     enabled: boolean
     hotkey: string

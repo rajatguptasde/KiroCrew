@@ -25,6 +25,7 @@ vi.mock('../../api/client', () => ({
 
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 import { ComputerUsePanel } from './ComputerUsePanel'
 import { setupDoc } from '../../test/computerUseSetupFixtures'
 
@@ -55,6 +56,7 @@ function installBridge({
   config = { askApp: true } as Pick<DesktopAgentConfig, 'askApp'>,
   openAskApp = vi.fn(async () => true) as DesktopAgentAPI['openAskApp'],
 } = {}) {
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   // The app's config, which an accepted setConfig changes as the app does.
   const held = { enabled, hotkey }
   window.desktopAgentAPI = {
@@ -99,7 +101,10 @@ describe('ComputerUsePanel: the Ask app Open', () => {
       run: { state: 'idle', reason: '', target_app: '' },
     })
   })
-  afterEach(() => { delete window.desktopAgentAPI })
+  afterEach(() => {
+    delete window.desktopAgentAPI
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
+  })
 
   it('sits in the heading of the section that names the app, not in the Computer Use card, and starts the Ask app with no argument', async () => {
     const openAskApp = installBridge()

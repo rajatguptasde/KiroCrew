@@ -275,6 +275,9 @@ function harness({
   askAnswer = true,
   openAskApp,
   hasAskApp,
+  // Whether the gateway says the feature preview is on; null leaves the read
+  // to the owner's own request (run-stop.js).
+  preview = async () => true,
   frontApp = async () => FRONT_APP,
 } = {}) {
   const handlers = new Map();
@@ -291,7 +294,7 @@ function harness({
   let frontReads = 0;
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
-  const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
+  const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
   const gateway = fakeGatewayFetch();
   let mints = 0;
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
@@ -355,6 +358,7 @@ function harness({
       return state.token;
     },
     fetchFn: gateway.fetchFn,
+    previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {
       gated.push(channel);
       const sender = event && event.sender;

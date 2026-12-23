@@ -10,6 +10,12 @@
 // gateway act under this app's grants. Until the person turns it on in setup,
 // nothing is registered.
 //
+// It is also a feature preview (Settings > Developer > Feature Previews), off
+// by default, that the gateway answers for (run-stop.js `previewOn`): off or
+// unread is not offered, whatever is stored, and the stored settings stay. A
+// run that was live keeps its Stop, which asks only that this app still runs
+// the gateway (`owned`).
+//
 // Settings live in the app's electron-store: `desktopAgent.enabled` (only a
 // stored true is on) and `desktopAgent.hotkey` (an accelerator, "" for none).
 //
@@ -91,10 +97,12 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  *   a build may ship without it, and Settings then draws no Open button
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
+ * @param {() => Promise<boolean>} [deps.previewOn] whether the feature preview
+ *   is on; the gateway's own answer (run-stop.js) unless given
  * @param {(line: string) => void} [deps.log]
  * @returns {{ refresh: () => Promise<void>, trayItems: () => object[],
  *   isPanelContents: (webContents: object) => boolean, ask: (request?: object) => boolean,
- *   askAppQuit: () => void, whenAskSettled: () => Promise<void>,
+ *   askAppQuit: () => void, previewOff: () => boolean, whenAskSettled: () => Promise<void>,
  *   whenStopSettled: () => Promise<void>, dispose: () => void }}
  */
 function init({
@@ -118,11 +126,14 @@ function init({
   openAskApp = async () => false,
   hasAskApp = () => false,
   fetchFn,
+  previewOn,
   log = () => {},
 }) {
   const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
 
   let offered = false;
+  /** This app runs the gateway it spawned, whether or not the preview is on. */
+  let owned = false;
   let live = false;
   let disposed = false;
   // The panel's document went away while it reported a run: until the stop
@@ -143,6 +154,7 @@ function init({
   let locked = false;
 
   const stopper = createRunStopper({ backendUrl, mintLocalToken, fetchFn, log });
+  const readPreview = previewOn || stopper.previewOn;
 
   const rebuildTray = () => {
     try {
@@ -285,14 +297,19 @@ function init({
   const configured = (settings) => (settings.enabled && settings.hotkey ? settings.hotkey : "");
 
   async function readOffered() {
-    const next = !disposed && platform === "darwin"
+    const runsGateway = !disposed && platform === "darwin"
       && (await ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener)) === true;
-    if (next !== offered) {
+    const next = runsGateway && (await readPreview()) === true;
+    if (next !== offered || runsGateway !== owned) {
+      owned = runsGateway;
       offered = next;
       rebuildTray();
     }
     return offered;
   }
+
+  /** This app runs the gateway, and the feature preview is off or unread. */
+  const previewOff = () => owned && !offered;
 
   // Settings changes and re-checks run one at a time, so two overlapping
   // calls never interleave a release and a register.
@@ -314,7 +331,7 @@ function init({
       hideIfUnusable();
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
-      if (active && orphaned) void settle();
+      if (owned && orphaned) void settle();
     }).catch((err) => log(`desktop agent: refresh failed: ${err && err.message}`));
   }
 
@@ -405,8 +422,8 @@ function init({
       shown: usable(),
       accelerator: hotkey.live(),
       // Stop stays while a run is live and this app runs the gateway that can
-      // stop it, even with the agent turned off or its panel gone.
-      live: live && offered && !disposed,
+      // stop it, even with the agent or its preview turned off or its panel gone.
+      live: live && owned && !disposed,
       onAsk: () => {
         if (!usable() || locked) return;
         present();
@@ -427,7 +444,8 @@ function init({
       setConfig,
       micStatus: () => mic.status(),
       askMic: async (arrival) => {
-        if (!(await readOffered())) return { granted: false, error: "unavailable" };
+        await refresh();
+        if (!offered) return { granted: false, error: "unavailable" };
         return mic.ask(arrival);
       },
       reportState: ({ live: running, listening: hearing }) => {
@@ -447,7 +465,8 @@ function init({
       hidePanel: () => panel.hide(),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {
-        if (!(await readOffered()) || !usable()) return false;
+        await refresh();
+        if (!usable()) return false;
         return openAskApp();
       },
       claimMic: (sender) => mic.claim(sender),
@@ -460,12 +479,14 @@ function init({
   return {
     refresh,
     trayItems,
+    previewOff,
     isPanelContents: (wc) => panel.isPanelContents(wc),
     /**
      * `kirocrew://ask`: show the panel as the tray's Ask does. Outside a run
      * the panel hears a summon, which records it and focuses the field but
      * never listens or sends; during one it only shows. False when the panel
-     * may not show now, and the link opens the agent's setup page instead.
+     * may not show now, and the link opens the agent's setup page instead, or
+     * the feature preview's switch while `previewOff()`.
      * *request.front* is the app in front when the link arrived: the panel
      * takes the keys only while that app is still in front, since a cold
      * launch can show it long after the click. They go only to the panel the
@@ -513,6 +534,7 @@ function init({
       }
       disposed = true;
       offered = false;
+      owned = false;
       unwatchLock();
       try {
         hotkey.dispose();

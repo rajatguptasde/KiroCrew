@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
+const { DESKTOP_AGENT_PREVIEW_ROUTE } = require("../deep-link");
 const { createDeepLinkHandler, installDeepLinks, installNavigateReady } = require("../deep-link-handler");
 
 function fakeDeliver(accepts = { value: true }) {
@@ -202,6 +203,7 @@ describe("createDeepLinkHandler: the Ask app's link", () => {
         calls.push("quit");
         if (quitThrows instanceof Error) throw quitThrows;
       },
+      previewOff: () => false,
     };
   }
 
@@ -265,6 +267,20 @@ describe("createDeepLinkHandler: the Ask app's link", () => {
       assert.equal(h.navigateReady(), true);
       assert.deepEqual(calls, ["/settings/computer-use"]);
     }
+  });
+
+  it("ask opens the feature preview's switch while that is off, held or not", () => {
+    for (const held of [true, false]) {
+      const { fn, calls } = fakeDeliver();
+      const agent = { ...fakeAgent(false), previewOff: () => true };
+      const h = createDeepLinkHandler({ deliver: fn, desktopAgent: agent });
+      h.navigateReady();
+      if (!held) h.desktopAgentReady();
+      h.handleUrl("kirocrew://ask");
+      if (held) h.desktopAgentReady();
+      assert.deepEqual(calls, [DESKTOP_AGENT_PREVIEW_ROUTE], String(held));
+    }
+    assert.equal(DESKTOP_AGENT_PREVIEW_ROUTE, "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew");
   });
 
   it("without a desktop agent, ask opens the setup page", () => {

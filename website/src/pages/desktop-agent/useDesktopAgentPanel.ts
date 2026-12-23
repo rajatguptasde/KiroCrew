@@ -280,6 +280,8 @@ export function useDesktopAgentPanel() {
     return () => {
       window.removeEventListener('pagehide', park)
       window.removeEventListener('pageshow', unpark)
+      // The panel can also go while its page stays: its feature preview was turned off.
+      park()
     }
   }, [])
   const [sending, setSending] = useState(false)

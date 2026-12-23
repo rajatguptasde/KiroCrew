@@ -32,7 +32,7 @@
 // link as it is.
 "use strict";
 
-const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
+const { DESKTOP_AGENT_PREVIEW_ROUTE, SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
 
 /**
  * @param {object} deps
@@ -40,9 +40,10 @@ const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
  *   and, for a non-empty route, send it there. An empty route only raises.
  *   False when there is no window that can take it (the route is kept).
  * @param {{ ask: (request: { front: Promise<string|null> }) => boolean,
- *   askAppQuit: () => void }} [deps.desktopAgent]
+ *   askAppQuit: () => void, previewOff: () => boolean }} [deps.desktopAgent]
  *   the desktop agent's panel: `ask` shows it and answers false when the agent
- *   is not offered (the link then opens its setup page); `askAppQuit` ends its
+ *   is not offered (the link then opens its setup page, or its feature
+ *   preview's switch while `previewOff` answers true); `askAppQuit` ends its
  *   listening. Without it `ask` opens the setup page and the quit does nothing.
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front, read
  *   when an ask arrives and handed to `ask` with it (front-app.js)
@@ -91,12 +92,14 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
     return false;
   }
 
-  /** Show the panel, or open the agent's setup page when it is not offered. */
-  function showPanel(route, request) {
+  /** Show the panel, or open what turns the agent on: its preview's switch, else its setup page. */
+  function showPanel(setupRoute, request) {
     heldAsk = null;
     let shown = false;
+    let route = setupRoute;
     try {
       shown = desktopAgent !== null && desktopAgent.ask(request) === true;
+      if (!shown && desktopAgent !== null && desktopAgent.previewOff() === true) route = DESKTOP_AGENT_PREVIEW_ROUTE;
     } catch (err) {
       log(`deep link: desktop agent ask failed: ${err && err.message}`);
     }
