@@ -3004,6 +3004,12 @@ scripts run under the app lifecycle lock, so the cap is what bounds how long one
 manifest can hold an enable or disable request and every same-app operation queued
 behind it.
 
+**Every hook runs through one bash.** `run_lifecycle_script` and the `onInstall` run
+both take it from `registry_pipeline/install.py::hook_bash`: `/bin/bash` where it
+exists, else `platform_compat.trusted_system_bin("bash")` (NixOS keeps bash in
+`/run/current-system/sw/bin`), never `PATH`. When neither has one, the hook fails
+with `NO_BASH_HOOK_REFUSAL` before anything is spawned.
+
 **Compatibility rule: every value the old bare `int()` accepted still installs,
 and parses to the same `int`.** `SetupConfig.from_dict` keeps `int(raw)` unclamped
 (an int, a numeric string such as `"60"`, a float truncated, `int(True)` = 1),

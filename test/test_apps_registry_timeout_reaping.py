@@ -622,6 +622,30 @@ async def test_install_script_on_native_windows_fails_clearly_without_spawning(
     ]
 
 
+@pytest.mark.asyncio
+async def test_install_script_runs_through_the_resolved_bash_or_is_refused(monkeypatch, tmp_path):
+    """`onInstall` runs through whatever `hook_bash` found (NixOS has no
+    /bin/bash), and with none it is refused before anything is spawned."""
+    wrapped: list[list[str]] = []
+
+    async def _wrap(argv, **kwargs):
+        wrapped.append(list(argv))
+        return list(argv), None
+
+    monkeypatch.setattr(registry, "wrap_argv_async", _wrap)
+    monkeypatch.setattr(registry, "hook_bash", lambda: "/run/current-system/sw/bin/bash")
+    await _install_with_fake_script(monkeypatch, tmp_path, _ExitProc(3))
+    assert [argv[:2] for argv in wrapped] == [["/run/current-system/sw/bin/bash", "-c"]]
+
+    wrapped.clear()
+    monkeypatch.setattr(registry, "hook_bash", lambda: None)
+    result = await registry.install_from_registry("demoapp")
+    assert result["ok"] is False
+    assert result["error"] == f"install script not run: {registry.NO_BASH_HOOK_REFUSAL}"
+    assert result["error"] in result["log"]
+    assert wrapped == []
+
+
 # A cancelled wait abandons the detached child just as a timeout does
 class _BlockingProc:
     """Fake subprocess whose first ``communicate()`` waits until cancelled.
