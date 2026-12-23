@@ -858,6 +858,7 @@ if _typing.TYPE_CHECKING:
         _trusted_git,
         _with_network_hint,
         _with_redirect_hint,
+        contextvars,
     )
     from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
         _HEAD_READ_LIMIT,

@@ -677,9 +677,9 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
     @pytest.mark.asyncio
     async def test_self_managed_install_republishes_config_keys_off_the_loop(self, tmp_path):
-        """The registration writes a manifest that can declare ``config_keys``, and the
-        registry runs it on the loop. The snapshot refresh that follows scans every
-        installed app, so it must run in a worker, once, after the registration."""
+        """The registration writes a manifest that can declare ``config_keys``. The
+        snapshot refresh that follows scans every installed app, so it must run in a
+        worker, once, after the registration."""
         import threading
 
         from kiro_crew.apps.registry import install_from_registry

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -320,10 +321,10 @@ def _exists_sync(path: Path) -> bool:
     return path.exists()
 
 
-async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[bool, bool]:
-    """Run ``probe(path)`` off the loop; return ``(answer, cancelled)``.
+async def _probe_settled(probe: Callable[..., Any], *args: Any) -> tuple[Any, bool]:
+    """Run ``probe(*args)`` off the loop; return ``(answer, cancelled)``.
 
-    For a cleanup that must finish: a cancel landing during the probe is held
+    For a cleanup or a write that must finish: a cancel landing during the probe is held
     until the worker settles and reported as ``cancelled`` instead of raised, so
     the caller can finish its restore and re-raise afterwards. A probe error is
     re-raised as it is, or, when a cancel was held, as ``CancelledError`` chained
@@ -331,9 +332,11 @@ async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[boo
 
     The worker is a bare executor future, not a Task: a sweep that cancels every
     task (``asyncio.run`` teardown) would otherwise cancel it too, and the
-    caller's restore would never run.
+    caller's restore would never run. It runs in the caller's context, as
+    ``asyncio.to_thread`` does, so an audit row it writes names the same request.
     """
-    worker = asyncio.get_running_loop().run_in_executor(None, probe, path)
+    in_context = contextvars.copy_context().run
+    worker = asyncio.get_running_loop().run_in_executor(None, in_context, probe, *args)
     cancelled = False
     try:
         await asyncio.shield(worker)

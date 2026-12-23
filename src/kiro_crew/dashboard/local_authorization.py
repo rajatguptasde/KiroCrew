@@ -55,7 +55,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -63,7 +63,7 @@ from typing import Any, TypeGuard
 from urllib.parse import urlencode, urlsplit
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import (
     crew_api_chat_names,
@@ -78,6 +78,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
 )
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
 from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ PAUSED_BY_USER = "user"
 PAUSED_BY_APP_OFF = "app_off"
 #: :meth:`LocalAuthorization.in_memory_stop`: a stop only the record replacing the file holds.
 STOP_PENDING = "pending"
-#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote holds.
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote or read holds.
 STOP_WRITTEN = "written"
 #: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last two.
 KIND_LOCAL = "local"
@@ -227,18 +228,53 @@ _PRINTABLE_RE = re.compile(r"^[\x20-\x7e]+\Z")
 # (grant, rotation) has exactly one spelling.
 _REFRESH_RE = re.compile(r"lr_(grt_[A-Za-z0-9_-]{16})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})")
 _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
-# shortcut: one lock, so one gateway process owns the record. Take a file lock when a
-# second process serves these routes.
+#: Held around each read and write of the record in this process. A change also holds
+#: :func:`_one_writer`, taken first: another process may be changing the record too.
 _LOCK = threading.Lock()
-#: Per record path, a pair: the grants the last record this process wrote holds stopped
-#: (paused, revoked or dropped), and those only the record now replacing the file stops.
+#: One changing thread of this process at a time waits for the record's lock file.
+_WRITER = threading.Lock()
+#: How long a change waits for each of the two, :data:`_WRITER` and the lock file, before it
+#: fails: twice this in all. A change reads and writes one small file and an audit row, so a
+#: longer hold is a stuck holder.
+RECORD_LOCK_SECS = 10.0
+#: Per record path, a pair: the grants the last record this process wrote or read holds
+#: stopped (paused, revoked or dropped), and those only the record now replacing the file stops.
 #: Set under :data:`_LOCK`, the pair in one assignment: the second just before a record
 #: replaces the file; once it has, the first to its stops and the second emptied, before
 #: the write returns (so before a route stops the grant's turns); a record that is not
 #: written empties the second. A check that must not read the file
 #: (``crew_api_unattended``, under a transport's write lock) still sees a stop this
-#: process writes at once; one another process wrote is seen at the next file read.
+#: process writes at once; one another process wrote is here from this process's next read
+#: of the file (:meth:`LocalAuthorization._load`).
 _STOPPED: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+
+
+class RecordBusy(ValueError):
+    """The record's lock could not be taken, so nothing was changed. A ``ValueError``:
+    ``InstanceLog.change`` marks its stream lost on an ``OSError``, which may follow a
+    write, and this never does."""
+
+
+@contextmanager
+def _one_writer(path: Path) -> Iterator[None]:
+    """Around a whole change of the record at *path*, its read included: one at a time, in
+    any thread or process. Raises :class:`RecordBusy` when either lock is not free within
+    :data:`RECORD_LOCK_SECS`; on the event loop, where neither is waited for, at once.
+    So a caller there runs it in a worker thread. The lock file stays: removing it would
+    let two in."""
+    if not _WRITER.acquire(timeout=0 if on_event_loop() else RECORD_LOCK_SECS):
+        raise RecordBusy("the grant record is being changed")
+    try:
+        with ExitStack() as held:
+            try:
+                mkdirs_owner_only(path.parent)
+                fd = held.enter_context(platform_compat.open_lock_file(f"{path}.lock"))
+                held.enter_context(platform_compat.file_lock(fd, timeout=RECORD_LOCK_SECS))
+            except OSError as exc:
+                raise RecordBusy("the grant record's lock could not be taken") from exc
+            yield
+    finally:
+        _WRITER.release()
 
 
 class AuthError(Exception):
@@ -728,21 +764,25 @@ class LocalAuthorization:
         lock is taken and written after it is let go. Add a grant's id only after the
         record that revokes it was written: a change whose write fails announces nothing.
         *announce* is false for a change that revokes nothing: it then prepares nothing.
+        The body holds :func:`_one_writer`, let go before the announcement too.
 
         Last, with :data:`_LOCK` let go, the instance stream of each grant the change
         revoked or its write dropped as expired is removed (:meth:`_remove_streams`)."""
         events = self._instance_events
         revoked: list[str] = []
         if events is None:
-            yield revoked
+            with _one_writer(self._path):
+                yield revoked
             return
         try:
             if not announce:
-                yield revoked
+                with _one_writer(self._path):
+                    yield revoked
             else:
                 with events.change():
                     try:
-                        yield revoked
+                        with _one_writer(self._path):
+                            yield revoked
                     finally:
                         for grant_id in revoked:
                             events.announce(GRANT_REVOKED, None, grant_id=grant_id)
@@ -767,7 +807,10 @@ class LocalAuthorization:
     # ── the record ────────────────────────────────────────────────────
 
     def _load(self) -> dict[str, dict[str, dict[str, Any]]]:
-        """The record. A missing file is empty; an unreadable one raises, so nothing is granted."""
+        """The record. A missing file is empty; an unreadable one raises, so nothing is granted.
+
+        Puts the stops it reads into :data:`_STOPPED`: another process may have written
+        them. Call it under :data:`_LOCK`."""
         try:
             raw = read_bytes_with_retry(self._path, max_bytes=_STATE_MAX_BYTES)
         except FileNotFoundError:
@@ -779,6 +822,15 @@ class LocalAuthorization:
             and isinstance(data.get("grants"), dict)
         ):
             raise ValueError("local authorization record is malformed")
+        grants, key = data["grants"], str(self._path)
+        # A grant a write here dropped is in no file; it stays stopped.
+        dropped = _STOPPED.get(key, (frozenset(), frozenset()))[0] - grants.keys()
+        stopped = {
+            gid
+            for gid, grant in grants.items()
+            if not isinstance(grant, dict) or grant.get("status") != ACTIVE
+        }
+        _STOPPED[key] = (dropped | stopped, frozenset())
         return data
 
     def _encode(self, state: dict[str, dict[str, dict[str, Any]]], now: float) -> str:
@@ -1084,7 +1136,7 @@ class LocalAuthorization:
         return grant if _works_now(grant, now) else None
 
     def in_memory_stop(self, grant_id: str) -> str:
-        """:data:`STOP_WRITTEN` when the last record this process wrote holds grant
+        """:data:`STOP_WRITTEN` when the last record this process wrote or read holds grant
         *grant_id* stopped, :data:`STOP_PENDING` when only the record now replacing the
         file does, else ``""``. No file."""
         written, pending = _STOPPED.get(str(self._path), (frozenset(), frozenset()))
@@ -1093,7 +1145,7 @@ class LocalAuthorization:
         return STOP_PENDING if grant_id in pending else ""
 
     def stopped_in_memory(self, grant_id: str) -> bool:
-        """Whether the last record this process wrote, or the one it is writing, holds grant
+        """Whether the last record this process wrote or read, or the one it writes, holds grant
         *grant_id* stopped. No file."""
         return bool(self.in_memory_stop(grant_id))
 

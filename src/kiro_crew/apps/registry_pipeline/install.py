@@ -59,6 +59,7 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _STRICT_SSH_ROUTE_CODE,
     _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _kill_process_group,
+    _probe_settled,
     _resolved_clone_commit,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import (
@@ -854,6 +855,8 @@ async def install_from_registry(
     build_result: dict[str, Any] = {}
     # Cleared only after the transaction durably succeeds; the `finally` below reads it.
     durable_success = False
+    # A cancel held while a self-managed app's registration ran; re-raised on every exit.
+    cancelled = False
     # Every `return` below assigns here first (named `outcome`, not `result` —
     # the kirocrew-managed path below already uses `result` for the
     # install_app/update_app return value). `"log"` is stamped from
@@ -1549,11 +1552,6 @@ async def install_from_registry(
 
             display = manifest_data.get("displayName", name)
             version = manifest_data.get("version", "0.0.0")
-            # On the loop, not in a worker: a worker keeps writing after this
-            # task is cancelled, while the `finally` would restore the old
-            # checkout beside the new record. The route holds this app's
-            # lifecycle lock, and a contended record lock refuses before the
-            # record is read, so the refusal path below stays consistent.
             # The app_versions check reads the governance profile store, so it is
             # asked here, off the loop, and register_external_app skips it.
             version_refusal = await asyncio.to_thread(
@@ -1582,19 +1580,25 @@ async def install_from_registry(
                     name, manifest_data, repository=persisted_git_url
                 ).resolve()
             )
-            reg_result = register_external_app(
-                name=name,
-                version=version,
-                display_name=display,
-                source=f"{SOURCE_REGISTRY_PREFIX}{name}",
-                manifest_data=manifest_data,
-                origin="registry",
-                source_repository=persisted_git_url,
-                start_disabled=start_disabled,
-                version_checked=True,
-                activation_permitted=activation_permitted,
-                agent_tools_consent=agent_tools_consent,
-                tools=tools,
+            # In a worker: it waits for the locks of the app's record and of the grant
+            # record, which another process may hold. A cancel is held until it is done
+            # and its outcome is acted on, so a cancel never makes the `finally` restore
+            # the old checkout beside a new record.
+            reg_result, cancelled = await _probe_settled(
+                lambda: register_external_app(
+                    name=name,
+                    version=version,
+                    display_name=display,
+                    source=f"{SOURCE_REGISTRY_PREFIX}{name}",
+                    manifest_data=manifest_data,
+                    origin="registry",
+                    source_repository=persisted_git_url,
+                    start_disabled=start_disabled,
+                    version_checked=True,
+                    activation_permitted=activation_permitted,
+                    agent_tools_consent=agent_tools_consent,
+                    tools=tools,
+                )
             )
             if not reg_result.ok:
                 # A refused registration leaves the prior record as it was, so the
@@ -1603,6 +1607,8 @@ async def install_from_registry(
                 # and the caller sees the error that names the fix.
                 log_lines.append(reg_result.error or "registration failed")
                 await _roll_back_refused()
+                if cancelled:
+                    raise asyncio.CancelledError()
                 outcome = {
                     "ok": False,
                     "name": name,
@@ -1625,6 +1631,8 @@ async def install_from_registry(
                 commit=source_commit,
                 signer=source_signer,
             )
+            if cancelled:
+                raise asyncio.CancelledError()
             # The registration wrote a manifest that can declare config_keys;
             # republish the snapshot config validation reads, as install_app
             # does. A directory scan, so off the loop.
@@ -1755,6 +1763,8 @@ async def install_from_registry(
 
     except Exception as exc:
         logger.exception("Failed to install %s from registry", name)
+        if cancelled:  # held while the registration ran
+            raise asyncio.CancelledError() from exc
         # Retained-stale reporting and restorable-stale restoration are owned by
         # the `finally` below. It reports with filter_restorable=not
         # durable_success, which is precisely why an exception raised AFTER

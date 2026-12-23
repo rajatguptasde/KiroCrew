@@ -13,14 +13,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
+from apps_registry_helpers import _identity_harness
 from test_crew_api_app_credential import (
     CHALLENGE,
     ISSUER,
@@ -35,12 +39,13 @@ from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
 from test_crew_api_app_credential import clock as _clock_fixture
 from test_crew_api_app_credential import store as _store_fixture
 
-from kiro_crew import edition_locks
+from kiro_crew import edition_locks, platform_compat
 from kiro_crew.apps import crew_api_grant, host_exec_grants
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.dashboard import app_crew_api_token
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_installed as installed
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 #: The gateway's own reader of the switch, before any test here replaces it.
 REAL_PREVIEW_ON = edition_locks.preview_on
@@ -875,6 +880,133 @@ class TestARealUpdate:
             ["responses:write"],
         )
 
+    @staticmethod
+    @contextmanager
+    def _record_held(store, monkeypatch):
+        """The record's lock file is held elsewhere, and no change waits for it."""
+        store._path.parent.mkdir(parents=True, exist_ok=True)
+        with monkeypatch.context() as at_once:
+            at_once.setattr(la, "RECORD_LOCK_SECS", 0, raising=False)
+            with platform_compat.open_lock_file(f"{store._path}.lock") as fd:
+                with platform_compat.file_lock(fd):
+                    yield
+
+    @pytest.mark.parametrize("was", ["never on", "off", "on"])
+    def test_an_enable_whose_grant_cannot_be_written_in_time_is_not_a_success(
+        self, tmp_path, app_home, monkeypatch, was
+    ):
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.apps.manager import app_enabled_state, disable_app, enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+        store = la.gateway_local_authorization()
+        if was != "never on":
+            assert enable_app("crew-app").ok
+        if was == "off":
+            assert disable_app("crew-app").ok
+        # The owner deleted one of its cron jobs, which no enable brings back.
+        protected_app_state.remember_deleted_app_cron("crew-app", "nightly")
+
+        def as_it_was():
+            return store.grants(), protected_app_state.deleted_app_crons("crew-app")
+
+        before = as_it_was()
+        audited = Mock(wraps=crew_api_grant._audit_failed)
+        monkeypatch.setattr(crew_api_grant, "_audit_failed", audited)
+        with self._record_held(store, monkeypatch):
+            refused = enable_app("crew-app")
+        next_step = (
+            "still on with the access it had. Try" if was == "on" else "still off. Enable it"
+        )
+        assert not refused.ok and f"{next_step} again in a moment." in refused.error
+        assert "approved" not in refused.error  # nothing was approved in this call
+        assert "enable" in [call.args[0] for call in audited.call_args_list]
+        # Nothing is half on: the App and its grant are as they were.
+        assert app_enabled_state("crew-app") is (was == "on")
+        assert host_exec_grants.host_exec_granted("crew-app") is (was == "on")
+        assert as_it_was() == before
+        assert enable_app("crew-app").ok
+        assert app_enabled_state("crew-app") is True
+        assert [g["status"] for g in store.grants()] == ["active"]
+
+    @pytest.mark.parametrize("fault", ["the file reads off", "the mark cannot be written"])
+    def test_an_app_put_back_off_keeps_the_owners_disable_or_says_it_is_not_off(
+        self, tmp_path, monkeypatch, fault
+    ):
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.apps.manager import app_dir, disable_app, enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+        assert enable_app("crew-app").ok and disable_app("crew-app").ok
+        real_set = protected_app_state.set_owner_disabled
+
+        def set_owner_disabled(name, disabled):
+            if disabled and fault == "the mark cannot be written":
+                raise OSError("disk full")
+            real_set(name, disabled)
+
+        def not_in_time(name):
+            if fault == "the file reads off":
+                path = app_dir(name) / "installed.json"
+                record = json.loads(path.read_text(encoding="utf-8"))
+                path.write_text(json.dumps({**record, "enabled": False}), encoding="utf-8")
+            return False
+
+        monkeypatch.setattr(protected_app_state, "set_owner_disabled", set_owner_disabled)
+        monkeypatch.setattr(crew_api_grant, "after_enable", not_in_time)
+        refused = enable_app("crew-app")
+        assert not refused.ok
+        if fault == "the file reads off":
+            assert protected_app_state.owner_disabled("crew-app")
+            assert "still off" in refused.error
+        else:
+            assert "could not be turned off again. Disable it" in refused.error
+
+    def test_an_approval_whose_grant_cannot_be_written_in_time_is_saved_and_can_be_repeated(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.apps.manager import (
+            enable_app,
+            get_app_manifest,
+            install_app,
+            update_app,
+        )
+
+        both = ["responses:write", "conversations:read"]
+        assert install_app(self._source(tmp_path, "1.0.0", both[0])).ok
+        assert enable_app("crew-app").ok
+        assert update_app(self._source(tmp_path, "1.1.0", *both)).ok
+        store = la.gateway_local_authorization()
+
+        def approved_and_granted():
+            row = crew_api_grant.crew_api_grant_row("crew-app", get_app_manifest("crew-app"))
+            (grant,) = store.grants()
+            return row["crewApiGrant"]["approved"], grant["scopes"]
+
+        def approve(*scopes):
+            shown = {"api": [], "events": [], "crewApi": list(scopes)}
+            return enable_app("crew-app", grants_consent=shown)
+
+        assert approved_and_granted() == ([both[0]], [both[0]])
+        with self._record_held(store, monkeypatch):
+            nothing_new = approve("bots:chat")  # not declared, so not saved
+            refused = approve(both[1])
+        assert not nothing_new.ok and "approved" not in nothing_new.error
+        assert not refused.ok
+        assert "you approved are saved. They may not all be in effect yet." in refused.error
+        assert approved_and_granted() == (both, [both[0]])
+        assert approve(both[1]).ok  # the same click again
+        assert approved_and_granted() == (both, both)
+
+    def test_an_app_that_asks_for_no_crew_api_access_is_enabled_while_the_record_is_held(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.apps.manager import enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0")).ok
+        with self._record_held(la.gateway_local_authorization(), monkeypatch):
+            assert enable_app("crew-app").ok
+
     @pytest.fixture
     def live_grant(self, tmp_path, ticked):
         from kiro_crew.apps import manager
@@ -1187,6 +1319,118 @@ class TestARealUpdate:
             ["conversations:read"],
         )
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancels", [0, 1, 2])
+    @pytest.mark.parametrize("ends", ["lands", "lands_then_fails", "refused", "raises"])
+    async def test_a_registry_update_cleans_up_only_after_its_registration_ended(
+        self, tmp_path, monkeypatch, ends, cancels
+    ):
+        """A self-managed App's update registers in a worker. Whatever that ends in, and
+        however often the update is cancelled meanwhile, the checkout, the App's record
+        and its grant are of one version afterwards, and the cancel is not lost."""
+        from kiro_crew.apps import hooks_integration
+        from kiro_crew.apps import manager as app_manager
+        from kiro_crew.apps import registry
+
+        both, kept = ["responses:write", "conversations:read"], ["conversations:read"]
+        old = {
+            "name": "crew-app",
+            "version": "1.0.0",
+            "displayName": "Crew App",
+            "description": "d",
+            "author": "tester",
+            "permissions": {"crewApi": both},
+        }
+        new = {**old, "version": "1.1.0", "permissions": {"crewApi": kept}}
+        repo = "https://example.com/demo.git"
+        assert app_manager.register_external_app(
+            "crew-app",
+            "1.0.0",
+            "Crew App",
+            source="registry:crew-app",
+            manifest_data=old,
+            origin="registry",
+            source_repository=repo,
+        ).ok
+        assert app_manager.enable_app("crew-app").ok
+
+        # The clone moved the old checkout aside and put the new one in its place.
+        src = tmp_path / "app-sources" / "crew-app"
+        aside = src.with_name("crew-app.stale-1")
+        aside.mkdir(parents=True)
+        (aside / "app.json").write_text(json.dumps(old), encoding="utf-8")
+        _identity_harness(monkeypatch, src, cloned_manifest=new)
+        entry = {"name": "crew-app", "repo": repo, "branch": "main", "resources": "app"}
+        monkeypatch.setattr(registry, "_pinned_registry_entry", lambda name, meta: entry)
+        monkeypatch.setattr(
+            "kiro_crew.apps.official_catalog.inventory_for_install", lambda name: None
+        )
+        monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "a" * 40)
+        monkeypatch.setattr(
+            hooks_integration, "stop_retained_startup_hooks", AsyncMock(return_value=True)
+        )
+        clone = registry._clone_build_app
+
+        async def moved_aside(*args, **kwargs):
+            return {**await clone(*args, **kwargs), "_restorable_stale": [aside]}
+
+        monkeypatch.setattr(registry, "_clone_build_app", moved_aside)
+
+        real_register, real_write = app_manager.register_external_app, app_manager.atomic_write
+        entered, let_go = threading.Event(), threading.Event()
+        seen: list[str] = []
+        request = ContextVar("request", default="")
+        request.set("this update's")
+
+        def register(**kwargs):
+            seen.append(request.get())
+            entered.set()
+            assert let_go.wait(FALLBACK_TIMEOUT_SECS)
+            if ends == "raises":
+                raise OSError("the record's lock is busy")
+            return real_register(**kwargs)
+
+        def write(path, *args, **kwargs):
+            if ends == "refused" and path.name == "app.json" and entered.is_set():
+                monkeypatch.setattr(app_manager, "atomic_write", real_write)
+                raise OSError("disk full")
+            return real_write(path, *args, **kwargs)
+
+        monkeypatch.setattr(app_manager, "register_external_app", register)
+        monkeypatch.setattr(app_manager, "atomic_write", write)
+        if ends == "lands_then_fails":
+            monkeypatch.setattr(
+                registry, "set_app_provenance", Mock(side_effect=OSError("disk full"))
+            )
+
+        def versions() -> tuple:
+            checkout = json.loads((src / "app.json").read_text(encoding="utf-8"))["version"]
+            (grant,) = la.gateway_local_authorization().grants()
+            return checkout, app_manager.get_app("crew-app")["version"], grant["scopes"]
+
+        update = asyncio.ensure_future(registry.install_from_registry("crew-app"))
+        try:
+            await async_wait_until(lambda: entered.is_set() or update.done())
+            assert entered.is_set(), update.result()
+            for _ in range(cancels):
+                update.cancel()
+                await asyncio.wait({update}, timeout=0)
+                # Nothing is put back while the registration can still write.
+                assert not update.done() and aside.exists()
+        finally:
+            let_go.set()
+        if cancels:
+            with pytest.raises(asyncio.CancelledError):
+                await update
+        else:
+            assert (await update)["ok"] is (ends == "lands")
+        assert seen == ["this update's"]  # so its audit rows name the same request
+        landed = ends.startswith("lands")
+        assert versions() == (("1.1.0", "1.1.0", kept) if landed else ("1.0.0", "1.0.0", both))
+        assert aside.exists() is landed
+        if ends == "lands":  # a cancel does not skip recording where it came from
+            assert app_manager.get_app("crew-app")["sourceCommit"] == "a" * 40
+
 
 def _settings(previews: dict) -> object:
     from types import SimpleNamespace
@@ -1268,6 +1512,27 @@ def test_a_failed_revoke_at_uninstall_leaves_no_usable_token_and_a_reinstall_get
     assert second != first
     assert store.verify(token) is None
     assert store.refused_as(token) == (la.REVOKED, first)
+
+
+def test_a_failed_pause_when_the_app_is_turned_off_is_audited_and_its_token_is_refused(
+    store, enabled, rows, monkeypatch
+):
+    grant_id = _on(store, "responses:write")
+    token = _token(store)
+    sent = Mock(spec=["log_api_access"])
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+    monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
+    monkeypatch.setattr(installed, "turn_off", Mock(side_effect=la.RecordBusy("busy")))
+    enabled.discard(APP)
+    crew_api_grant.after_record_write(APP, enabled=False)  # the App is off all the same
+    row = sent.log_api_access.call_args.kwargs
+    assert (row["operation"], row["outcome"], row["error"], row["resources"]) == (
+        "local_auth.installed.pause",
+        "failed",
+        "RecordBusy",
+        f"grant={grant_id} app={APP}",
+    )
+    assert store.verify(token).paused is True
 
 
 def test_the_gateway_start_revokes_a_removed_apps_grant_and_pauses_one_that_is_off(

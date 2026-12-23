@@ -137,6 +137,22 @@ def _owner_enable_unrecorded(name: str) -> AppResult:
     )
 
 
+def _enable_without_grant(name: str, next_step: str) -> AppResult:
+    """The refusal for an enable whose Crew API grant could not be written in time
+    (``crew_api_grant.after_enable``). *next_step* says how the app was left and what
+    finishes the enable."""
+    return AppResult(
+        ok=False,
+        name=name,
+        error=f"The Crew API access of {name!r} could not be updated in time. {next_step}",
+    )
+
+
+#: The *next_step* for an app that was on and stays on. The CLI and a page's switch both
+#: reach it, so it names no button.
+_STILL_ON = "The app is still on with the access it had. Try again in a moment."
+
+
 @holds_app_record_locks
 def enable_app(
     name: str,
@@ -255,10 +271,12 @@ def enable_app(
         # Deferred: keeps the Crew API grant code off the facade's import path.
         from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
 
-        after_enable(name)
+        if not after_enable(name):
+            return _enable_without_grant(name, _STILL_ON)
         return AppResult(ok=True, name=name, message=f"{name} is already enabled")
 
     still_staged = False
+    approval_saved = False
     if approve_grants and grants_consent is not None and current_grants is not None:
         live = get_app_manifest(name)
         if live is None:
@@ -297,6 +315,7 @@ def enable_app(
             kept_set.update(kept)
             approved[family] = kept
             still_staged = still_staged or any(e not in kept_set for e in offerable[family])
+            approval_saved = approval_saved or bool(shown & kept_set)
         turned_on = frozenset(
             e.partition("@")[0]
             for e in approved.get("agentTools", ())
@@ -336,6 +355,7 @@ def enable_app(
             outcome="partial" if still_staged else "success",
             resources=f"name={name!r}",
         )
+    was_on = meta.enabled
     meta.enabled = True
     meta.sessionApprovalConsentPending = False
     if session_approval_consent:
@@ -361,9 +381,38 @@ def enable_app(
         return _owner_enable_unrecorded(name)
     # The owner's enable is the one place an App's Crew API grant is made or resumed.
     # Deferred: keeps the Crew API grant code off the facade's import path.
-    from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import after_enable, held_until_commit  # noqa: PLC0415
 
-    after_enable(name)
+    if not after_enable(name):
+        if was_on and approval_saved:  # the page keeps its approve button after a failure
+            return _enable_without_grant(
+                name,
+                "The permissions you approved are saved. They may not all be in effect yet. "
+                "Approve them again in a moment.",
+            )
+        if was_on:
+            return _enable_without_grant(name, _STILL_ON)
+        # Back to off: not ``disable_app``, which forgets the cron jobs the owner deleted.
+        # The grant is still as the App's off state left it, and a pause would wait for
+        # the same lock again.
+        meta.enabled = False
+        meta.updatedAt = _now_iso()
+        try:
+            # Set here too: the write below sets it only if the file still reads enabled.
+            protected_app_state.set_owner_disabled(name, True)
+            with held_until_commit(name):
+                _write_installed(name, meta)  # revokes the host-exec grant (enabled is False)
+        except (OSError, ValueError):
+            logger.warning("could not turn %s off again after its enable failed", name)
+            return _enable_without_grant(
+                name, "The app could not be turned off again. Disable it, then enable it again."
+            )
+        refresh_frame_sources()
+        if host_exec_granted(name):
+            return AppResult(
+                ok=False, name=name, error=f"could not revoke host-exec grant for {name!r}"
+            )
+        return _enable_without_grant(name, "The app is still off. Enable it again in a moment.")
 
     logger.info("Enabled app %s", name)
     return AppResult(

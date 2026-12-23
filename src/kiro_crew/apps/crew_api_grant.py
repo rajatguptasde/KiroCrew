@@ -26,7 +26,8 @@ App Kit paths do not read the preview.
 
 Each failure is logged by type and swallowed: the App's own lifecycle goes on, and the
 grant fails closed (no grant gives no token; an App that is off is refused by
-``LocalAuthorization.verify`` whatever this wrote).
+``LocalAuthorization.verify`` whatever this wrote). One is not: an enable whose grant
+waits too long for the record's lock fails (:func:`after_enable`).
 """
 
 from __future__ import annotations
@@ -345,31 +346,41 @@ def bots_it_made(name: str) -> list[str]:
         return []
 
 
-def after_enable(name: str) -> None:
+def after_enable(name: str) -> bool:
     """The owner turned *name* on: make, resume or update its grant to what is approved.
 
-    Nothing while the preview is off."""
+    ``False`` when the grant record's lock was not free in time, so the enable must not
+    report success. Nothing while the preview is off."""
     from kiro_crew import edition_locks
+    from kiro_crew.dashboard import local_authorization as la
     from kiro_crew.dashboard import local_authorization_installed as installed
 
     if not edition_locks.preview_on(PREVIEW_NAME):
-        return
+        return True
     try:
         found = _approved_now(name)
         if found is None:
-            return
+            return True
         scopes, display = found
         install = install_of(name)
         if install is None:
-            return
+            return True
+        store = _store()
+        if not installed_scopes(scopes) and installed.grant_id_of(store, name) is None:
+            return True  # nothing to give or to end, so nothing to wait for
         installed.turn_on(
-            _store(),
+            store,
             name,
             installed.InstalledTerms(display, scopes, install),
             caller=_ENABLE_CALLER,
         )
+    except la.RecordBusy as exc:
+        logger.warning("could not give %s its Crew API grant (%s)", name, type(exc).__name__)
+        _audit_failed("enable", name, exc)
+        return False
     except Exception as exc:  # noqa: BLE001 - the enable stands; no grant gives no token
         logger.warning("could not give %s its Crew API grant (%s)", name, type(exc).__name__)
+    return True
 
 
 #: Apps whose record is being rewritten by a change that can still roll back.
@@ -500,6 +511,27 @@ def after_record_write(name: str, enabled: bool) -> None:
             installed.narrow(store, name, found[0], caller=_LIFECYCLE_CALLER)
     except Exception as exc:  # noqa: BLE001 - verify refuses an App that is off anyway
         logger.warning("could not update %s's Crew API grant (%s)", name, type(exc).__name__)
+        if not enabled:
+            _audit_failed("pause", name, exc)
+
+
+def _audit_failed(verb: str, name: str, exc: Exception) -> None:
+    """The audit row of a change of *name*'s grant that failed. Never raises."""
+    from kiro_crew.sel import sel
+
+    grant_id = installed_grant_id(name) or "unknown"
+    try:
+        sel().log_api_access(
+            caller=_ENABLE_CALLER if verb == "enable" else _LIFECYCLE_CALLER,
+            operation=f"local_auth.installed.{verb}",
+            outcome="failed",
+            source="local-authorization",
+            resources=f"grant={grant_id} app={name}",
+            error=type(exc).__name__,
+            critical=True,
+        )
+    except Exception:  # noqa: BLE001 - the audit row must never change the outcome
+        logger.warning("no audit row for the failed %s of %s's grant", verb, name)
 
 
 def after_uninstall(name: str) -> None:
@@ -511,26 +543,13 @@ def after_uninstall(name: str) -> None:
     (``turn_on`` never keeps an earlier install's); and the next gateway start revokes it
     (:func:`reconcile_at_start`)."""
     from kiro_crew.dashboard import local_authorization_installed as installed
-    from kiro_crew.sel import sel
 
     note_record_write(name)
     try:
         installed.remove(_store(), name, caller=_LIFECYCLE_CALLER)
     except Exception as exc:  # noqa: BLE001 - the uninstall goes on; see above
-        grant_id = installed_grant_id(name) or "unknown"
         logger.warning("could not revoke %s's Crew API grant (%s)", name, type(exc).__name__)
-        try:
-            sel().log_api_access(
-                caller=_LIFECYCLE_CALLER,
-                operation="local_auth.installed.revoke",
-                outcome="failed",
-                source="local-authorization",
-                resources=f"grant={grant_id} app={name}",
-                error=type(exc).__name__,
-                critical=True,
-            )
-        except Exception:  # noqa: BLE001 - the audit row must never change the outcome
-            logger.warning("no audit row for the failed revoke of %s's grant", name)
+        _audit_failed("revoke", name, exc)
 
 
 async def reconcile_after_listen() -> None:

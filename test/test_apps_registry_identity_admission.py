@@ -320,8 +320,7 @@ async def test_an_update_takes_the_app_down_only_to_copy_its_files(monkeypatch, 
 @pytest.mark.parametrize("denial", [None, "app 'demoapp' not permitted by policy"])
 async def test_a_self_managed_update_asks_activation_off_the_loop(monkeypatch, tmp_path, denial):
     """The ``apps`` activation check reads the governance profile store, so the
-    registry installer asks it in a worker and hands the verdict to the registration,
-    which runs on the loop."""
+    registry installer asks it in a worker and hands the verdict to the registration."""
     src = tmp_path / "app-sources" / "demoapp"
     _identity_harness(monkeypatch, src, cloned_manifest={"name": "demoapp", "version": "2.0.0"})
     entry = {
