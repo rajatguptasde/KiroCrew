@@ -30,6 +30,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -274,27 +276,110 @@ def _dir_fingerprint(directory: Path) -> Tuple:
     DELETED and never rescan — leaving stale profiles active. Distinct sentinels
     make the delete a fingerprint change that forces a fresh reload.
     """
+    names = _profile_names(directory)
+    if isinstance(names, str):
+        return ((names, str(directory)),)
+    sig: list = []
+    for name in names:
+        try:
+            st = (directory / name).stat()
+            # ctime for a POSIX chmod (see the docstring).
+            sig.append((name, st.st_mtime_ns, st.st_size, st.st_ctime_ns))
+        except OSError:
+            sig.append((name, None))
+    return tuple(sig)
+
+
+# The last profile-name listing per directory, keyed by path, with the directory
+# stat it was taken under: (st_dev, st_ino, st_mtime_ns, st_ctime_ns).
+_LISTINGS: Dict[str, Tuple[Tuple[int, int, int, int], Tuple[str, ...]]] = {}
+# A listing taken within this long of the directory's last change is never reused.
+# Directory timestamps have a coarse tick (a few ms on Linux, 2 s on FAT), and two
+# entry changes inside one tick leave the directory stat identical.
+_LISTING_SETTLE_NS = 2_000_000_000
+# Local Linux filesystems that move a directory's mtime and ctime on every entry change.
+_ENTRY_TRACKING_FS_TYPES = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "f2fs"})
+_MOUNTINFO = Path("/proc/self/mountinfo")
+
+
+def _dir_times_track_entries(st_dev: int) -> bool:
+    """Whether the filesystem on *st_dev* moves a directory's stat on every entry change.
+
+    True only for a local Linux filesystem in ``_ENTRY_TRACKING_FS_TYPES``, read from
+    the mount's type in ``/proc/self/mountinfo``. Any other host, mount type or read
+    failure answers False, so the caller lists the directory on every call. The table
+    is read again each time, never remembered per device: a later mount can be given
+    a device id an earlier one used. It is read only when a listing is retaken.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    device = f"{os.major(st_dev)}:{os.minor(st_dev)}"
+    try:
+        lines = _MOUNTINFO.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3 or fields[2] != device or " - " not in line:
+            continue
+        fs_fields = line.split(" - ", 1)[1].split()
+        return bool(fs_fields) and fs_fields[0] in _ENTRY_TRACKING_FS_TYPES
+    return False
+
+
+def _profile_names(directory: Path) -> "Tuple[str, ...] | str":
+    """The sorted ``*.json`` names in *directory*, or the sentinel for a failed listing.
+
+    Every gated tool call fingerprints the directory, so the listing is reused while
+    the directory's own stat is unchanged. Creating, deleting or renaming an entry
+    moves the directory's mtime and ctime, so a changed name set always lists again.
+    An edit inside an existing file does not move the directory, which is why the
+    caller still stats every file on every call.
+
+    The reuse runs only on a local Linux filesystem that :func:`_dir_times_track_entries`
+    allows. Everywhere else (macOS, Windows, network and FUSE mounts, overlay) the
+    directory is listed on every call.
+
+    shortcut: on an allowed filesystem a listing can still repeat when this host's
+    clock steps back by more than the settle window, and a new or renamed profile
+    stays unseen until the directory's stat moves again. Upgrade to a directory
+    watcher if profiles must be seen through a clock step.
+    """
+    key = str(directory)
+    listed_at = time.time_ns()
+    try:
+        dst = directory.stat()
+        dir_sig: Optional[Tuple[int, int, int, int]] = (
+            dst.st_dev,
+            dst.st_ino,
+            dst.st_mtime_ns,
+            dst.st_ctime_ns,
+        )
+    except OSError:
+        dir_sig = None
+    cached = _LISTINGS.get(key)
+    if dir_sig is not None and cached is not None and cached[0] == dir_sig:
+        return cached[1]
+    _LISTINGS.pop(key, None)
     try:
         entries = sorted(directory.iterdir())
     except FileNotFoundError:
-        return (("<absent>", str(directory)),)
+        return "<absent>"
     except OSError:
         # Includes NotADirectoryError (a non-dir at the path) + EACCES/EIO — all
         # treated as "present but unreadable", distinct from the absent sentinel,
         # so the reload's fail-closed/preserve handling (not the empty-absent path)
         # runs and a later fix/delete busts the cache.
-        return (("<unreadable>", str(directory)),)
-    sig: list = []
-    for p in entries:
-        if p.suffix != ".json":
-            continue
-        try:
-            st = p.stat()
-            # ctime for a POSIX chmod (see the docstring).
-            sig.append((p.name, st.st_mtime_ns, st.st_size, st.st_ctime_ns))
-        except OSError:
-            sig.append((p.name, None))
-    return tuple(sig)
+        return "<unreadable>"
+    names = tuple(p.name for p in entries if p.suffix == ".json")
+    if (
+        dir_sig is not None
+        and _dir_times_track_entries(dir_sig[0])
+        and dir_sig[2] + _LISTING_SETTLE_NS < listed_at
+        and dir_sig[3] + _LISTING_SETTLE_NS < listed_at
+    ):
+        _LISTINGS[key] = (dir_sig, names)
+    return names
 
 
 def _unusable(path: Path, cause: str) -> str:
@@ -456,8 +541,8 @@ def poll_profiles_fresh() -> None:
 
     This is the filesystem half of the notification edge, kept SEPARATE from
     :func:`governance_answer_generation` so the read is never accidentally coupled to
-    a directory walk.  ``_dir_fingerprint`` runs ``iterdir`` plus a ``stat`` per file,
-    which is exactly the "large synchronous file IO or filesystem walks" that
+    a directory walk.  ``_dir_fingerprint`` runs a ``stat`` per file, plus an ``iterdir``
+    whenever the directory changed, which is exactly the "large synchronous file IO or filesystem walks" that
     AUTOSDE's ``no-blocking-call-on-event-loop`` prohibits, so an async caller MUST
     offload it::
 
@@ -668,8 +753,9 @@ class ProfileStore:
             # Re-stat under the lock only when we did not already do it above (an
             # unprimed caller has no pre-lock fingerprint). A warm caller reuses its
             # pre-lock value: it acquired without waiting, so that value is still
-            # current, and re-statting would run a SECOND iterdir+stat walk on the
-            # event loop (a slow-FS stall) for no freshness gain. Either way the value
+            # current, and re-statting would stat every profile file again
+            # (and list the directory when it changed) on the event loop, a slow-FS
+            # stall, for no freshness gain. Either way the value
             # used for the freshness test is the one committed below, so the committed
             # fingerprint always describes the snapshot actually published.
             if fp is None:
@@ -1309,6 +1395,7 @@ def reset_store() -> None:
     global _AUDITED_FALLBACK_STEMS, _PROFILE_GENERATION, _STORE
     with _AUDITED_FALLBACK_LOCK:
         _AUDITED_FALLBACK_STEMS = frozenset()
+    _LISTINGS.clear()
     # One critical section for the same reason a publication is: a reader must not
     # see the fresh store's answers carrying the old generation.
     with _PROFILE_GENERATION_LOCK:

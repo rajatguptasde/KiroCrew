@@ -2667,6 +2667,21 @@ per interval, one that opens but still fails to read costs one reload per
 interval, and a file that failed only on its encoding (`UnicodeError`) is not
 recorded and not retried.
 
+The name listing behind the fingerprint is reused while the directory's own stat
+(`st_dev`, `st_ino`, `st_mtime_ns`, `st_ctime_ns`) is unchanged, so a gated call on
+an unchanged directory runs one `stat` per profile and no `iterdir`. Creating,
+deleting or renaming an entry moves the directory's times, and every file is still
+stat'd on every call, so each of those changes and an in-place edit is enforced on
+the next call, with no time window. A listing taken within 2 s of the directory's
+last change (`_LISTING_SETTLE_NS`) is never reused, because two entry changes inside
+one timestamp tick leave the directory stat identical. The reuse runs only when
+`_dir_times_track_entries` finds the directory on a local Linux filesystem that
+moves a directory's times on every entry change (ext2, ext3, ext4, xfs, btrfs,
+tmpfs, f2fs), read from `/proc/self/mountinfo`. Every other host and mount (macOS,
+Windows, NFS, SMB, FUSE, overlay, or an unreadable mount table) lists on every call.
+The limit is a clock that steps back past the settle window: there a new or renamed
+profile stays unseen until the directory's stat moves again.
+
 Freshness picks its reload discipline from **one** condition — has this store ever
 loaded? — not from which thread is calling. `_Snapshot.loaded` records that
 distinction, and it is load-bearing: a never-loaded snapshot is EMPTY, and an empty
@@ -4395,7 +4410,8 @@ entry until its 30-second stale window, focus, or an unrelated slot mutation.
 Detecting the edit needs the profiles directory re-stat'd, and on an idle dashboard
 nothing else would touch the store, so the watcher has to be what looks. That walk
 lives in a separate `poll_profiles_fresh()`, which the watcher offloads with
-`asyncio.to_thread`: `_dir_fingerprint` is an `iterdir` plus a `stat` per file, and
+`asyncio.to_thread`: `_dir_fingerprint` is a `stat` per file, plus an `iterdir`
+whenever the directory changed, and
 AUTOSDE's `no-blocking-call-on-event-loop` names filesystem walks as the prohibited
 class, so a slow or large profile store must delay one socket's tick rather than
 stall chat turns and heartbeats for every session. `governance_answer_generation()`
