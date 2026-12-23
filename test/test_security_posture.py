@@ -1181,6 +1181,8 @@ class TestRedactionSinkRegistry:
             "redact_tree",
             "redact_and_truncate",
             "redact_via_context",
+            # search_shown_text.shown_text is redact_via_context with a memo.
+            "shown_text(",
             # Delegates to redact_via_context, plus containment for a miscomposed host.
             "redact_log_via_context",
             # The transcript write boundary: the composed policy for a user row, else

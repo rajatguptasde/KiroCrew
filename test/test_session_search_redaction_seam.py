@@ -3,12 +3,12 @@
 ``/api/sessions/search`` and ``/api/instances/search-sessions`` both return
 search rows carrying LLM-authored titles and peer-supplied snippets, and each
 hand-composed ``redact_exfiltration_urls`` -> ``redact_credentials``: THREE
-copies across TWO modules. ``security.redact`` already
-owned that composition, so the fix is that all three passes call IT, over the
+copies across TWO modules. All three passes call ``search_shown_text.shown_text``,
+the redaction the search itself matches on, over the
 one shared ``SESSION_SEARCH_TEXT_FIELDS`` tuple -- which gives the field list an
 owner too, so a caller cannot redact ``title`` and forget ``snippet``.
 
-The pins are BEHAVIOURAL rather than source-text: each replaces ``redact`` in the
+The pins are BEHAVIOURAL rather than source-text: each replaces ``shown_text`` in the
 module under test with a wrapping marker and requires the response to carry it.
 A site that reintroduced a private copy of the chain would still redact
 correctly and would still fail these tests, which is the bypass the seam exists
@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 from redaction_structured_cases import github_classic
 
-from kiro_crew import security
+from kiro_crew import search_shown_text
 from kiro_crew.dashboard import handlers_instances as hi
 from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.dashboard.handlers import sessions as hs
@@ -152,15 +152,16 @@ def _assert_every_field_paired_with_its_own_row(rows, expected_inputs):
 
 class TestOneRedactionOwnerForThreePasses:
     def test_both_modules_redact_through_the_one_shared_owner(self):
-        """Neither module composes the chain itself; both hold `security.redact`.
+        """Neither module composes the chain itself; both hold `shown_text`.
 
-        `security.redact` (security.py) is the repo's single composition of the
-        exfiltration-URL and credential passes, in that order. Pinning identity
+        `search_shown_text.shown_text` is the one redaction of search: the installed
+        credential policy, which runs `security.redact` first. Pinning identity
         rather than behaviour is what catches a module that goes back to
         hand-composing the pair while still redacting correctly.
         """
-        assert hs.redact is security.redact
-        assert hi.redact is security.redact
+        assert hs.shown_title is search_shown_text.shown_title
+        assert hi.shown_title is search_shown_text.shown_title
+        assert hi.shown_text is search_shown_text.shown_text
         assert hs.SESSION_SEARCH_TEXT_FIELDS is _shared.SESSION_SEARCH_TEXT_FIELDS
         assert hi.SESSION_SEARCH_TEXT_FIELDS is _shared.SESSION_SEARCH_TEXT_FIELDS
 
@@ -177,7 +178,7 @@ class TestOneRedactionOwnerForThreePasses:
     @pytest.mark.asyncio
     async def test_local_search_pass_routes_every_text_field_through_the_owner(self, monkeypatch):
         """``/api/sessions/search`` -- pass 1 of 3."""
-        monkeypatch.setattr(hs, "redact", _marker)
+        monkeypatch.setattr(hs, "shown_title", _marker)
 
         resp = await hs.api_sessions_search(_request(_state(ROWS)))
 
@@ -194,7 +195,7 @@ class TestOneRedactionOwnerForThreePasses:
         the pass; before this test nothing pinned it at all.
         """
         _enable_instances(monkeypatch)
-        monkeypatch.setattr(hi, "redact", _marker)
+        monkeypatch.setattr(hi, "shown_title", _marker)
 
         resp = await hi.api_instances_search_sessions(_request(_state(ROWS)))
 
@@ -206,7 +207,7 @@ class TestOneRedactionOwnerForThreePasses:
     ):
         """``/api/instances/search-sessions``, PEER rows -- pass 3 of 3."""
         _enable_instances(monkeypatch)
-        monkeypatch.setattr(hi, "redact", _marker)
+        monkeypatch.setattr(hi, "shown_text", _marker)
         mgr = _Mgr({"a": (True, {"sessions": [dict(r) for r in ROWS]})})
 
         resp = await hi.api_instances_search_sessions(_request(_state([], mgr)))
@@ -240,3 +241,15 @@ class TestFederatedLocalRowsRedactForReal:
         # redaction rather than an empty result set.
         assert "clean title" in body
         assert secret not in body, "a credential survived the federated local-row pass"
+
+    @pytest.mark.asyncio
+    async def test_a_title_that_is_no_text_leaves_empty(self, monkeypatch):
+        """A saved title can be an object, and what is in it is not redacted."""
+        _enable_instances(monkeypatch)
+        secret = github_classic(seed=32)
+
+        for route in (hs.api_sessions_search, hi.api_instances_search_sessions):
+            rows = [{"key": "k1", "title": {"note": secret}, "snippet": "clean snippet"}]
+            resp = await route(_request(_state(rows)))
+            (row,) = (await _json_of(resp))["sessions"]
+            assert row["title"] == "" and row["snippet"] == "clean snippet"

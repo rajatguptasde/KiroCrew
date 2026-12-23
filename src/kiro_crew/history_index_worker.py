@@ -227,6 +227,13 @@ def run_index_worker(
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     from kiro_crew.history import ConversationLog
+    from kiro_crew.platform.bootstrap import resolve_context_unbooted
+    from kiro_crew.platform.context import safe_context_call
+
+    # The rows hold redacted text, so this process needs the redaction rules an
+    # installed edition adds. An edition that does not compose ends the child
+    # here, before a row is written under the core rules alone.
+    safe_context_call(resolve_context_unbooted, fallback=None)
 
     log = ConversationLog(Path(sessions_dir))
     projection = log._catalog_projection

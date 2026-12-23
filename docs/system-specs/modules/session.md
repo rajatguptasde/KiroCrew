@@ -5350,6 +5350,15 @@ through `_sanitize_open_slot_key` (`dashboard/slot_persistence/restore_inputs.py
 original pretty form is preserved as the slot's initial title
 (redaction-scrubbed, non-pinned so auto-title can still override).
 
+**A new chat's name holds no credential.** A slot key is answered as it is wherever a
+session is named by it, and stays in the transcript's file name. So `POST /api/chat/slots`,
+a `POST /api/chat` that would create the chat it names, a resume under a name nothing
+used yet, and an `id` on `/v1/chat/completions` answer 400 `slot_name_holds_credential` before the chat is made
+when redaction, an edition's added rules included (`search_shown_text.shown_text`),
+changes the name or the key made of it (`app_admission.new_slot_name_holds_credential`).
+The answer does not repeat the name. A key that is open or has a transcript keeps
+working.
+
 **A Task Runner result tab names its transcript in the open-tab registry.**
 The restore finds a listed tab's transcript from its name
 (`slot_transcript_key`), but a result tab `task-review-<token>` runs on

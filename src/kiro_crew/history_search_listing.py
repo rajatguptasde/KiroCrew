@@ -32,6 +32,7 @@ from kiro_crew.mrkdwn_title import (
     slack_title_text,
     stored_title_is_mrkdwn,
 )
+from kiro_crew.search_shown_text import shown_title
 from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
 from kiro_crew.shared_crew.participants import other_participants_from_meta
 
@@ -48,8 +49,10 @@ _NOT_LOOKED_UP = object()
 
 #: Longest title the catalog derives from a session's first user message.
 _FALLBACK_TITLE_CHARS = 80
-#: How much of a Slack first message is read to make that title.
+#: How much of a redacted first message is read to make that title.
 _FALLBACK_SCAN_CHARS = 2000
+#: Longest first message redacted for a title; a longer one gives an empty title.
+_FALLBACK_REDACT_CHARS = 64 * 1024
 
 
 def _catalog_title(key: str, title: str, *, cut: bool) -> str:
@@ -57,16 +60,21 @@ def _catalog_title(key: str, title: str, *, cut: bool) -> str:
 
     A Slack conversation's text is Slack mrkdwn, so its title is read as plain
     text first (``mrkdwn_title``) and only then, when *cut*, bounded: cutting
-    first splits a ``<url|label>`` and leaves a raw half-link. Read on every
+    first splits a ``<url|label>`` and leaves a raw half-link. A first message is
+    redacted whole before any cut, since no rule knows the half of a credential a
+    cut leaves. Read on every
     listing rather than rewritten on disk, so a title persisted raw by an earlier
     build lists cleanly with no migration. Every other session's title is its
     own words and is only bounded.
     """
+    if cut:
+        if len(title) > _FALLBACK_REDACT_CHARS:
+            return ""
+        # Only a bounded head can reach the cut, and a construct the bound opens
+        # is read like any other cut-open one.
+        title = shown_title(title)[:_FALLBACK_SCAN_CHARS]
     if is_slack_session_key(key):
-        # A first message can be long and is read on every listing: only a
-        # bounded head can reach the cut, and a construct the bound opens is
-        # read like any other cut-open one.
-        title = slack_title_text(title[:_FALLBACK_SCAN_CHARS] if cut else title)
+        title = slack_title_text(title)
     return title[:_FALLBACK_TITLE_CHARS] if cut else title
 
 
@@ -416,7 +424,7 @@ def listing_row(
                     key=key,
                     gen=gen,
                 )
-        if title is not None:
+        if title:
             meta["title"] = title
     if "title" not in meta:
         meta["title"] = key

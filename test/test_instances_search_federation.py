@@ -334,9 +334,10 @@ class TestSearchAllEndpoint:
         ]
 
     @pytest.mark.asyncio
-    async def test_peer_string_fields_are_length_clamped(self, monkeypatch):
+    async def test_an_oversized_peer_string_field_is_left_out(self, monkeypatch):
         """A hostile/broken peer cannot ship unbounded strings to the browser:
-        every string field is clamped to _PEER_FIELD_MAX_CHARS before redaction,
+        a string field past _PEER_FIELD_MAX_CHARS is left out, since a cut one could
+        hold half a credential, which no redaction rule knows,
         and a row whose KEY exceeds the ceiling is dropped outright (a clamped
         key would collide with a different session's identity)."""
         _enable_instances(monkeypatch)
@@ -361,8 +362,8 @@ class TestSearchAllEndpoint:
         data = await _json_of(resp)
         assert len(data["sessions"]) == 1
         row = data["sessions"][0]
-        assert len(row["title"]) <= hi._PEER_FIELD_MAX_CHARS
-        assert len(row["snippet"]) <= hi._PEER_FIELD_MAX_CHARS
+        assert row["key"] == "ok"
+        assert "title" not in row and "snippet" not in row
 
     @pytest.mark.asyncio
     async def test_short_query_returns_empty_without_fanout(self, monkeypatch):

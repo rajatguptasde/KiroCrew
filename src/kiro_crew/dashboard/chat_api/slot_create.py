@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _record_explicit_agent_selection,
         _rehydrate_slot_title,
         _requested_nest_parent,
+        _slot_name_refusal,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
         _tag_vocabulary,
@@ -660,6 +661,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 
             return _store_unavailable_response("", exc)
+    # Before the creator fence below, whose verdict an await after it would let go stale.
+    if name and (_refused := await _slot_name_refusal(state, str(name))):
+        return _refused
     # Resolved before the mint decision below: nothing may await between that
     # read and `get_or_create_slot`, and these are the two awaits this path adds.
     cron_creator = await cron_slot_creator(request)

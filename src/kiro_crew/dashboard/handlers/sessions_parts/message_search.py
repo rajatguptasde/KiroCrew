@@ -32,8 +32,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_search import search_candidate_cap, search_coverage
-from kiro_crew.search_shown_text import shown_text
-from kiro_crew.security import redact
+from kiro_crew.search_shown_text import shown_text, shown_title
 from kiro_crew.validation import sanitize_string
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -287,7 +286,7 @@ def _redacted(rows: Iterable[dict]) -> None:
     """Redact each row's title; hit excerpts are cut from redacted text already."""
     for row in rows:
         if row.get("title"):
-            row["title"] = redact(row["title"])
+            row["title"] = shown_title(row["title"])  # "" for one that is no text
 
 
 async def api_sessions_search_messages(request: web.Request) -> web.Response:

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _STRUCTURED_CONTENT_PLACEHOLDER,
         MERGED_FROM_MAX_CREATED_AT_CHARS,
         METADATA_LINE_CORRUPT,
+        SLOT_NAME_CREDENTIAL_ERROR,
         DashboardState,
         ResumeOutcome,
         ResumeRefusal,
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
         effective_session_key,
         logger,
         members_mod,
+        new_slot_name_holds_credential,
         note_crew_log_class,
         queue_view,
         read_bounded_json,
@@ -545,7 +547,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     title = body.get("title", "")
     outcome = await resume_slot_from_history(
         state,
-        name=name,
+        name=request.match_info["slot"],  # as asked: the fold can part a label from its value
         history_key=history_key,
         request_app=request_app,
         caller_label=request.remote or "",
@@ -801,14 +803,10 @@ async def _resume_slot_from_history_noted(
     raised, because the wire wrapper reproduces each one's historical body and
     status and a session-control caller maps them onto its own error class.
     """
-    # Fold the requested name with the function that keys the slot table, so
-    # every spelling of one slot resolves to that slot: a caller may hold a
-    # filename stem, a session key (a notification deep link carries the
-    # conversation's own ``slack:<ts>``), or a display-style name. A partial
-    # fold leaves the lookup below missing an open tab and falls through to the
-    # create path, which re-reads the transcript into the slot it should have
-    # returned.
-    name = _normalize_slot_key(name)
+    # Folded as the slot table's keys are, so every spelling of one slot (a stem, a
+    # deep link's ``slack:<ts>``, a display name) finds its open tab below and does
+    # not read the transcript into a second one.
+    asked, name = name, _normalize_slot_key(name)
     if history_key is None:
         history_key = name
     if request_app and history_key == name:
@@ -916,15 +914,18 @@ async def _resume_slot_from_history_noted(
     # to judge, so the app recorded on the transcript is its owner record.
     # Identity is positive: a transcript with no recorded app is the person's,
     # never an app's. Checked before every mutation below and before the
-    # member-mode 409, so the refusal is the same 404 a missing transcript gets
-    # and reveals nothing about the session. The pin is judged only once this
-    # has passed, so its 409 names a transcript the app already owns.
+    # member-mode 409, so it is the 404 a missing transcript gets. The pin is judged
+    # only after it, so its 409 names a transcript the app already owns.
     if request_app:
         refusal = await _app_resume_refusal(state, request_app, name, history_key, meta)
         if refusal is not None:
             return ResumeOutcome(refusal=refusal)
         if pin_refusal is not None:
             return ResumeOutcome(refusal=pin_refusal)
+    if await new_slot_name_holds_credential(state, asked, history_key):
+        return ResumeOutcome(
+            refusal=ResumeRefusal(SLOT_NAME_CREDENTIAL_ERROR, "slot_name_holds_credential", 400)
+        )
 
     # ── Member-thread EARLY refusal, before any persistent mutation ────────
     # ``_unhide_folder`` and ``clear_closed`` below write durable state. A

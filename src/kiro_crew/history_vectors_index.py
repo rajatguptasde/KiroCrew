@@ -193,6 +193,7 @@ def chunk_session(
     from kiro_crew.history_derivation import TranscriptBusy, TranscriptWithheld
     from kiro_crew.history_index_hold import files_state, read_hold, write_unless_moved
     from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
+    from kiro_crew.search_shown_text import rules_must_hold
 
     # Read, cut and written with no lock held, then confirmed under it: on a long
     # chat the read and the token counts take seconds (see ``history_index_hold``).
@@ -222,7 +223,8 @@ def chunk_session(
             except TranscriptWithheld:
                 store.drop([key])
                 return WITHHELD
-            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
+            with rules_must_hold():
+                texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
     except OSError:  # HistoryLockTimeout too
         return RETRY
     chunks = chunk_messages(texts, tokenizer.count_tokens)

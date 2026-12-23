@@ -20,6 +20,7 @@ from kiro_crew.history_search import (
     tiered_first_hit,
 )
 from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.search_shown_text import shown_text
 
 # ── Chat-history search helpers (Phase 1: search_chat_history / get_chat_session) ──
 
@@ -183,7 +184,10 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     tiers = snippet_needle_tiers(needle)
     if not tiers:
         return ""
-    found = tiered_first_hit(_snippet_contents(messages), tiers)
+    # Redacted whole, before the cut and before the <<<...>>> markers: either one
+    # splits a credential from its label, or in two, and no rule matches then. It is
+    # also the text the search ranked the session on.
+    found = tiered_first_hit(map(shown_text, _snippet_contents(messages)), tiers)
     if found is None:
         return ""
     content, idx, needle_cf = found
@@ -192,11 +196,6 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     # (conjoining Hangul jamo), so the window is cut past that, not at the fold's length.
     end = min(len(content), idx + 3 * len(needle_cf) + _SNIPPET_RADIUS)
     seg = content[start:end]
-    # Redact BEFORE inserting <<<...>>> markers: marker insertion would
-    # split a credential/URL token and defeat the contiguous-match
-    # redactors, so a query that is a substring of a secret in stored
-    # content could leak it.
-    seg = _redact_history_output(seg)
     # Find the span with the SAME full casefold that picked the hit. A
     # case-insensitive regex maps one char at a time and misses multi-char
     # folds (ß→ss), which would leave the snippet without <<<...>>>.

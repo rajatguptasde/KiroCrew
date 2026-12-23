@@ -283,14 +283,16 @@ async def _app_claim_refused(
         _audit_app_allow,
         _audit_app_denial,
     )
+    from kiro_crew.search_shown_text import shown_text
 
-    claimed = list(dict.fromkeys(keys))
-    for key in claimed:
+    # The audit log applies the core rules only.
+    claimed = {key: f"session={shown_text(key)}" for key in keys}
+    for key, resource in claimed.items():
         if not await asyncio.to_thread(_app_may_claim_transcript, log, request_app, key):
-            _audit_app_denial(request_app, operation, f"session={key}", _NOT_TRANSCRIPT_OWNER)
+            _audit_app_denial(request_app, operation, resource, _NOT_TRANSCRIPT_OWNER)
             return True
-    for key in claimed:
-        _audit_app_allow(request_app, operation, f"session={key}")
+    for resource in claimed.values():
+        _audit_app_allow(request_app, operation, resource)
     return False
 
 
@@ -451,6 +453,50 @@ def _reauthorize_after_await(
             )
         return slot_not_found()
     return deny_app_slot_session_access(request_app, slot, name, operation)
+
+
+#: Why a new chat may not take the name it was given; never quotes the name.
+SLOT_NAME_CREDENTIAL_ERROR = (
+    "this name looks like it holds a password, key or token; choose another name for the chat"
+)
+
+
+async def new_slot_name_holds_credential(
+    state: "DashboardState", name: str, resumed_key: str = ""
+) -> bool:
+    """Whether *name* would name a NEW chat and redaction changes it.
+
+    A slot key is answered as it is wherever a session is named by it, and stays in
+    the transcript's file name, so a credential in it cannot be hidden later. Both
+    the name as given and the key made of it are read. A chat that is open or has a
+    transcript under the key keeps working. *resumed_key* names the transcript a
+    resume opens: one whose own name is the key (a channel's) counts as that too.
+    """
+    key = _normalize_slot_key(name)
+    owners = [_history_key_for(key)]
+    if resumed_key and _normalize_slot_key(resumed_key) == key:
+        owners.append(resumed_key)
+    if key in state._slots:
+        return False
+    log = state.conversation_log
+
+    def holds() -> bool:
+        from kiro_crew.search_shown_text import shown_text
+
+        if all(shown_text(text) == text for text in (name, key)):
+            return False
+        return log is None or not any(log.has_log(owner) for owner in owners)
+
+    return await asyncio.to_thread(holds)
+
+
+async def _slot_name_refusal(state: "DashboardState", name: str) -> web.Response | None:
+    """The 400 for a send or create whose new chat's name holds a credential."""
+    if not await new_slot_name_holds_credential(state, name):
+        return None
+    return web.json_response(
+        {"error": SLOT_NAME_CREDENTIAL_ERROR, "code": "slot_name_holds_credential"}, status=400
+    )
 
 
 async def _loading_refusal(

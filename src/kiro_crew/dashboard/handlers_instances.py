@@ -103,7 +103,8 @@ from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelStat
 from kiro_crew.instances.validation import UnsupportedConnectionMethodError
 from kiro_crew.instances.warm_set import resolve_warm_set_cap
 from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
-from kiro_crew.security import redact
+from kiro_crew.search_shown_text import shown_text, shown_title
+from kiro_crew.security import redact  # noqa: F401
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.validation import sanitize_string
 
@@ -1244,13 +1245,12 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         out: dict = {"key": key, "instance_id": iid, "instance_name": _name(iid)}
         for field in ("title", "snippet", "agent", "created", "folder_id", "memory_mode"):
             value = row.get(field)
-            if isinstance(value, str) and value:
-                # Length clamp BEFORE redaction: a hostile/broken peer must not
-                # ship megabyte strings to the browser (or feed the redaction
-                # regexes unbounded input).
-                value = value[:_PEER_FIELD_MAX_CHARS]
+            # A field past the bound is left out: a broken peer must not ship megabyte
+            # strings to the browser or the redaction regexes, and a cut one could
+            # leave half a credential, which no rule knows.
+            if isinstance(value, str) and 0 < len(value) <= _PEER_FIELD_MAX_CHARS:
                 if field in SESSION_SEARCH_TEXT_FIELDS:
-                    value = redact(value)
+                    value = shown_text(value)
                 out[field] = value
         # RFC session semantic search 8.2: a peer's match kind is kept when it is
         # one of the two kinds; a row without one reads as a text match.
@@ -1285,8 +1285,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         for row in local_rows:
             for field in SESSION_SEARCH_TEXT_FIELDS:
                 value = row.get(field)
-                if isinstance(value, str) and value:
-                    row[field] = redact(value)
+                if value:
+                    row[field] = shown_title(value)
             redacted_local.append(row)
         # Local rows only: a peer row is rebuilt by ``_clean`` from an allowlist
         # without ``open``, so another gateway's tabs never rank as open here.

@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from kiro_crew import history_search
+from kiro_crew import history_search, security
 from kiro_crew._sqlite_compat import fts5_available
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
 from kiro_crew.history import ConversationLog
@@ -171,7 +171,7 @@ def test_a_change_of_the_exempt_url_prefixes_never_serves_the_old_form(fresh_mem
             self._prefixes = prefixes
 
         def redact(self, text: str) -> str:
-            return fresh_memo.redact(text)
+            return security.redact(text)
 
         def exempt_exact_hosts(self) -> frozenset[str]:
             return frozenset({"approve.example.com"})

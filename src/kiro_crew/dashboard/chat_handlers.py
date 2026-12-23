@@ -145,6 +145,7 @@ from kiro_crew.dashboard.chat_api.agent_switch import (  # noqa: F401
     switch_slot_agent,
 )
 from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
+    SLOT_NAME_CREDENTIAL_ERROR,
     _acquired_slot_was_judged,
     _app_acquisition_conflict,
     _app_cancel_denied,
@@ -158,7 +159,9 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
     _deny_app_yolo,
     _loading_refusal,
     _reauthorize_after_await,
+    _slot_name_refusal,
     _slot_not_found,
+    new_slot_name_holds_credential,
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,

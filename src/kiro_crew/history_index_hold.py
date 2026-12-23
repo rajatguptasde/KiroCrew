@@ -30,6 +30,7 @@ from kiro_crew import platform_compat
 from kiro_crew.history_archive_text import rotated_segment_paths
 from kiro_crew.history_index import PreparedRow, prepare_row
 from kiro_crew.history_locks import HistoryLockTimeout
+from kiro_crew.search_shown_text import rules_must_hold
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -108,7 +109,8 @@ def index_session(projection: SessionCatalogProjection, key: str) -> bool:
     landing later drops the row it finds, as before. The row records the stat
     taken before the read, the revision its text came from. ``False`` (moved,
     gone, unreadable, lock busy past its bound) keeps the backfill's
-    "remaining" count honest; the next pass picks the chat up.
+    "remaining" count honest; the next pass picks the chat up. Raises
+    ``RulesFailed`` when the edition's redaction rules failed on its text.
     """
     index = projection.search_index
     if not index.available:
@@ -119,7 +121,7 @@ def index_session(projection: SessionCatalogProjection, key: str) -> bool:
             # The file is gone; make sure no row keeps claiming it.
             index.drop([key])
             return False
-        with read_hold(projection._log, key):
+        with read_hold(projection._log, key), rules_must_hold():
             texts = list(projection._log._iter_message_texts(key))
     except (HistoryLockTimeout, OSError):
         return False

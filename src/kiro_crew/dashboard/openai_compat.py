@@ -28,7 +28,12 @@ from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
-from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
+from kiro_crew.dashboard.chat_handlers import (
+    SLOT_NAME_CREDENTIAL_ERROR,
+    _retract_failed_newborn,
+    new_slot_name_holds_credential,
+    write_sse_or_abort,
+)
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import (
@@ -74,6 +79,7 @@ from kiro_crew.prompt_segments import (
     SegmentedPrompt,
     sole_user_segment,
 )
+from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tracing import inbound as trace_inbound
@@ -87,6 +93,12 @@ _MAX_MESSAGES = 200
 _MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
+
+
+def _audited_slot(slot_id: str) -> str:
+    """The audit resource naming *slot_id*, redacted with the installed rules: the
+    audit log applies the core rules only."""
+    return f"slot={shown_text(slot_id)}"
 
 
 def _make_id() -> str:
@@ -238,7 +250,7 @@ def _slot_busy_response(request: web.Request, slot_id: str) -> web.Response:
         operation="openai_compat.chat",
         outcome="denied",
         source="openai_compat",
-        resources=f"slot={slot_id}",
+        resources=_audited_slot(slot_id),
         error="slot busy",
     )
     return web.json_response(
@@ -277,6 +289,22 @@ def _app_not_found_response() -> web.Response:
             "code": "not_found",
         },
         status=404,
+    )
+
+
+def _app_unscoped_response(app: str, slot_key: str) -> web.Response:
+    """The audited 403 for an app that names a chat no app owns."""
+    sel().log_api_access(
+        caller=app,
+        operation="openai_compat.chat",
+        outcome="denied",
+        source="app_isolation",
+        resources=_audited_slot(slot_key),
+        error="app cannot access unscoped slots",
+    )
+    return web.json_response(
+        {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
+        status=403,
     )
 
 
@@ -445,7 +473,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             operation="openai_compat.chat",
             outcome="denied",
             source="app_isolation",
-            resources=f"slot={normalized_slot_id}",
+            resources=_audited_slot(normalized_slot_id),
             error="app cannot access member slots",
         )
         return _app_not_found_response()
@@ -462,7 +490,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             operation="openai_compat.chat",
             outcome="denied",
             source="member_pin",
-            resources=f"slot={existing_member_slot.key}",
+            resources=_audited_slot(existing_member_slot.key),
             error="stored member pin is not dispatchable",
         )
         return web.json_response(
@@ -509,7 +537,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         agent,
         getattr(own_slot, "agent_kind", "") if owned else "",
         "openai_compat.chat",
-        normalized_slot_id,
+        shown_text(normalized_slot_id),
         stamped_agent=getattr(own_slot, "agent", "") if owned else "",
     ):
         return _app_not_found_response()
@@ -540,6 +568,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     "code": "session_loading",
                 },
                 status=409,
+            )
+        if await new_slot_name_holds_credential(state, slot_id):
+            if app := request.get("app", ""):
+                # The answer an app gets for any chat that is not its own.
+                # The audit row must not keep the id either.
+                return _app_unscoped_response(app, "<withheld: holds a credential>")
+            return web.json_response(
+                {
+                    "error": {
+                        "message": SLOT_NAME_CREDENTIAL_ERROR,
+                        "type": "invalid_request_error",
+                        "code": "slot_name_holds_credential",
+                    },
+                    "code": "slot_name_holds_credential",
+                },
+                status=400,
             )
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
         try:
@@ -575,7 +619,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 operation="openai_compat.chat",
                 outcome="denied",
                 source="member_pin",
-                resources=f"slot={slot_id} agent={agent}",
+                resources=f"{_audited_slot(slot_id)} agent={agent}",
                 error=f"member thread pinned to {slot.agent}",
             )
             return web.json_response(
@@ -600,7 +644,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     operation="openai_compat.chat",
                     outcome="denied",
                     source="member_pin",
-                    resources=f"slot={slot_id}",
+                    resources=_audited_slot(slot_id),
                     error=f"registry no longer names {slot.agent}",
                 )
                 return web.json_response(
@@ -624,7 +668,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                         operation="openai_compat.chat",
                         outcome="denied",
                         source="member_pin",
-                        resources=f"slot={slot_id}",
+                        resources=_audited_slot(slot_id),
                         error="member binding missing or mismatched",
                     )
                     return web.json_response(
@@ -645,7 +689,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 operation="openai_compat.chat",
                 outcome="denied",
                 source="openai_compat",
-                resources=f"slot={slot_id} agent={agent}",
+                resources=f"{_audited_slot(slot_id)} agent={agent}",
                 error=f"slot agent mismatch (slot has {slot.agent})",
             )
             return web.json_response(
@@ -688,27 +732,16 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:
         if not slot._app:
-            sel().log_api_access(
-                caller=request_app,
-                operation="openai_compat.chat",
-                outcome="denied",
-                source="app_isolation",
-                resources=f"slot={slot.key}",
-                error="app cannot access unscoped slots",
-            )
             if slot_id and freshly_created:
                 state._slots.pop(slot.key, None)
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
+            return _app_unscoped_response(request_app, slot.key)
         if request_app != slot._app:
             sel().log_api_access(
                 caller=request_app,
                 operation="openai_compat.chat",
                 outcome="denied",
                 source="app_isolation",
-                resources=f"slot={slot.key}",
+                resources=_audited_slot(slot.key),
                 error="app does not own this slot",
             )
             if slot_id and freshly_created:
@@ -725,7 +758,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 operation="openai_compat.chat",
                 outcome="denied",
                 source="app_isolation",
-                resources=f"slot={slot.key}",
+                resources=_audited_slot(slot.key),
                 error="app does not own the session or transcript this slot uses",
             )
             return _foreign_slot_response()
@@ -751,7 +784,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             operation="openai_compat.chat",
             outcome="denied",
             source="openai_compat",
-            resources=f"slot={slot_id}",
+            resources=_audited_slot(slot_id),
             error=(
                 "cron run transcript is read-only" if cron_run else "relay archive is read-only"
             ),
@@ -826,7 +859,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 operation="openai_compat.chat",
                 outcome="denied",
                 source="member_pin",
-                resources=f"slot={slot.key} agent={agent}",
+                resources=f"{_audited_slot(slot.key)} agent={agent}",
                 error=f"member thread pinned to {slot.agent}",
             )
             return web.json_response(
@@ -857,7 +890,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     operation="openai_compat.chat",
                     outcome="denied",
                     source="channel_agent_pinned",
-                    resources=f"slot={slot.key}",
+                    resources=_audited_slot(slot.key),
                     error="slot is linked to a Slack channel served by another agent",
                 )
                 return web.json_response(
@@ -902,7 +935,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         operation="openai_compat.chat",
         outcome="allowed",
         source="openai_compat",
-        resources=f"slot={slot.key} agent={agent}",
+        resources=f"{_audited_slot(slot.key)} agent={agent}",
     )
 
     # Both response shapes below consume `slot._pending` as their delivery

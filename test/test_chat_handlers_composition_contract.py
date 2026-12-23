@@ -690,6 +690,8 @@ app_admission | _app_claim_refused | async function
 app_admission | _app_cancel_denied | function
 app_admission | _app_resume_refusal | async function
 app_admission | _reauthorize_after_await | function
+app_admission | new_slot_name_holds_credential | async function
+app_admission | _slot_name_refusal | async function
 app_admission | _loading_refusal | async function
 turn_stop | _reject_pending_approvals | function
 turn_stop | _resolve_stop_event | function

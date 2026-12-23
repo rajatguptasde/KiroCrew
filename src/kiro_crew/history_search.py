@@ -43,6 +43,7 @@ from kiro_crew.history_index import (
 )
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
+    _FALLBACK_REDACT_CHARS,
     _FALLBACK_SCAN_CHARS,
     _FALLBACK_TITLE_CHARS,
     _MALFORMED,
@@ -167,7 +168,7 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
 from kiro_crew.search_folder_scope import FolderScope
-from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
+from kiro_crew.search_shown_text import RulesFailed, on_shown_title, shown_text, shown_title_folded
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -1362,17 +1363,21 @@ class SessionCatalogProjection:
         departed = index.indexed_keys() - window_keys if listed else set()
         index.drop(departed)
         deadline = _time.monotonic() + budget_secs
-        indexed = 0
+        indexed = failed = 0
         for key in pending:
             if _time.monotonic() > deadline:
                 break
-            if self.index_session(key):
-                indexed += 1
+            try:
+                indexed += self.index_session(key)
+            except RulesFailed:
+                # Waits for the rules, not for this loop: the idle pause, as a
+                # chat still being written gets.
+                failed += 1
         return {
             "indexed": indexed,
             "dropped": len(departed),
-            "remaining": len(pending) - indexed,
-            "deferred": deferred,
+            "remaining": len(pending) - indexed - failed,
+            "deferred": deferred + failed,
         }
 
     def _index_shortlist(

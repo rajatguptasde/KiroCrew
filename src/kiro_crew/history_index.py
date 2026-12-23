@@ -272,7 +272,8 @@ INDEX_FILENAME = "session_index.db"
 
 
 def loaded_rules_marker() -> str:
-    """The loaded redaction rule digest, as hex, or ``unknown`` when it was not read.
+    """The loaded redaction rule digest, as hex, or ``unknown`` when it was not read,
+    joined with the digest of the rules an installed edition adds, when it adds any.
 
     Rows hold the text results show, redacted under these rules, so a change of
     rules invalidates them the way a version bump does. The owner's redaction
@@ -280,9 +281,12 @@ def loaded_rules_marker() -> str:
     not read it, so keying on it would make the two processes drop each other's rows.
     """
     from kiro_crew.dashboard import display_battery
+    from kiro_crew.search_shown_text import added_rules_digest
 
     digest = display_battery.LOADED_DIGEST
-    return digest.hex() if digest is not None else "unknown"
+    core = digest.hex() if digest is not None else "unknown"
+    added = added_rules_digest()
+    return core if added is None else hashlib.sha256(f"{core}:{added}".encode()).hexdigest()
 
 
 def _stored_rules(conn: sqlite3.Connection) -> str | None:

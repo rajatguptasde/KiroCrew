@@ -947,7 +947,11 @@ class TestPostMergeHardening:
     # of a secret in stored content can't split the token and defeat redaction.
     def test_snippet_redacts_credential_even_when_query_is_prefix(self):
         content = f"the cred {SAMPLE_SLACK_BOT_TOKEN} was rotated"
-        snip = mcp_core._extract_history_snippet([{"role": "user", "content": content}], "xoxb")
+        rows = [{"role": "user", "content": content}]
+        # The excerpt is found in the redacted text, as the search matches it, so a
+        # part of the credential finds nothing.
+        assert mcp_core._extract_history_snippet(rows, "xoxb") == ""
+        snip = mcp_core._extract_history_snippet(rows, "cred")
         assert SAMPLE_SLACK_BOT_TOKEN not in snip
         assert "REDACTED" in snip
 

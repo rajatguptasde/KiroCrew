@@ -66,6 +66,7 @@ from kiro_crew.history_search import (
     semantic_incomplete,
 )
 from kiro_crew.messaging.link import _in_namespace
+from kiro_crew.search_shown_text import shown_title
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
 
@@ -604,7 +605,7 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         for field in SESSION_SEARCH_TEXT_FIELDS:
             value = s.get(field)
             if value:
-                s[field] = redact(value)
+                s[field] = shown_title(value)  # "" for a title that is no text
     if not request_app:
         # The spans of each excerpt the query matched, found by the gate's own needles, so
         # the page marks what matched and not the typed words. Imported here: a module-level

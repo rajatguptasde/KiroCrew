@@ -67,7 +67,6 @@ from kiro_crew.messaging.outbound_files import (
     strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
-from kiro_crew.security import redact
 from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.url_token_end import url_runs
 from kiro_crew.validation import sanitize_string
@@ -745,7 +744,7 @@ def static_hit(msg: dict, index: int, row: _Row) -> dict:
         hit["image_count"] = len(row.images)
         # A path redact would change carries a secret; a redacted path names
         # another file, so that picture gets no thumbnail (it is still counted).
-        thumbs = [p for p in row.images if len(p) <= MAX_THUMB_PATH_CHARS and redact(p) == p][
+        thumbs = [p for p in row.images if len(p) <= MAX_THUMB_PATH_CHARS and shown_text(p) == p][
             :MAX_THUMBS
         ]
         if thumbs:

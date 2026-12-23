@@ -502,9 +502,9 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
         return None
     except OSError:
         return ""
-    from kiro_crew.security import redact
+    from kiro_crew.search_shown_text import shown_text
 
-    return chunk_snippet(texts, hit, log._SNIPPET_MAX, redact)
+    return chunk_snippet(texts, hit, log._SNIPPET_MAX, shown_text)
 
 
 def meaning_route(

@@ -47,7 +47,7 @@ from kiro_crew.dashboard import chat_history_search as chs
 from kiro_crew.history_index import fold_texts, storable_text
 from kiro_crew.history_projection import TranscriptRevisionChanged
 from kiro_crew.history_search import needles_match_text
-from kiro_crew.search_shown_text import shown_text
+from kiro_crew.search_shown_text import RulesFailed, rules_must_hold, shown_text
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,8 @@ def cache_entry(msg: dict, index: int) -> tuple | None:
     redacted message case-folded, never the raw row. Every string is made
     storable (``storable_text``), since SQLite refuses a lone surrogate.
     """
-    record = _entry(msg, index)
+    with rules_must_hold():
+        record = _entry(msg, index)
     if record is None:
         return None
     return tuple(storable_text(v) if isinstance(v, str) else v for v in record)
@@ -460,6 +461,7 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
         OverflowError,
         TranscriptRevisionChanged,
         csc.CacheDropped,
+        RulesFailed,
         sqlite3.Error,
     ):
         # ValueError and OverflowError cover a value SQLite cannot bind: a cache
