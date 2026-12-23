@@ -286,19 +286,26 @@ def _document(value: Any) -> Any:
     return value
 
 
-def _normal(value: Any) -> Any:
-    """*value* with every list sorted and a lone string read as a one-item list.
-
-    IAM keeps a document as written, but a person may reorder a list or write a single
-    action as a string; neither changes what it grants.
-    """
+def _normal(value: Any, parent: tuple[str, ...] = ()) -> Any:
+    """Sort lists and expand scalar fields where IAM permits the list shorthand."""
     if isinstance(value, dict):
-        return {k: _normal(v) for k, v in sorted(value.items())}
-    if isinstance(value, (list, tuple)):
-        items = [_normal(v) for v in value]
-        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
-    if isinstance(value, str):
-        return [value]
+        result = {}
+        for k, v in value.items():
+            if k == "Statement" and isinstance(v, dict):
+                v = [v]
+            elif isinstance(v, str) and (
+                k in ("Action", "Resource", "NotAction", "NotResource")
+                or parent[-1:] in (("Principal",), ("NotPrincipal",))
+                or parent[-2:-1] == ("Condition",)
+            ):
+                v = [v]
+            result[k] = _normal(v, (*parent, k))
+        return result
+    if isinstance(value, list):
+        return sorted(
+            (_normal(item, parent) for item in value),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
     return value
 
 

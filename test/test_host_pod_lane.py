@@ -62,8 +62,8 @@ class _Lane:
 
 
 @pytest.fixture(autouse=True)
-def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
 
 
@@ -130,6 +130,39 @@ def test_the_engine_is_asked_for_the_hosts_transport(tmp_path, rows, lane) -> No
         {"instance_id": "i-0abc", "tag": "kc-apphost", "profile": "dev", "region": "us-west-2"}
     ]
     assert lane.scripts and rows[-1]["outcome"] == "allowed"
+
+
+@pytest.mark.parametrize("changed_pod", [POD, "other"])
+def test_only_an_up_of_the_same_pod_invalidates_an_inflight_status(
+    tmp_path, rows, lane, monkeypatch, changed_pod
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.apps import host_pods_sdk as pods
+
+    state = _state(tmp_path, _engine(lane))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    lane.status_cache_secs = lambda answer: 60
+    new_commit = "b" * 40
+    old_commit = "a" * 40
+    reads = 0
+
+    async def read(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            # The host answered before up, but that reply arrives after up's final invalidation.
+            await sdk.pod(
+                state.job_id, "up", changed_pod, checkout=str(tmp_path), commit=new_commit
+            )
+            return {"commit": old_commit}
+        return {"commit": new_commit}
+
+    monkeypatch.setattr(pods, "_verb", read)
+    monkeypatch.setattr(pods, "_up", AsyncMock(return_value={}))
+    assert _status(state)["commit"] == old_commit
+    assert _status(state)["commit"] == (new_commit if changed_pod == POD else old_commit)
+    assert reads == (2 if changed_pod == POD else 1)
 
 
 def test_a_lane_without_a_transport_is_refused(tmp_path, rows) -> None:

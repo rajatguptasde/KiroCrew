@@ -150,8 +150,8 @@ def test_the_control_socket_is_refused_when_its_path_is_too_long(tmp_path, monke
     assert st.control_path() is None
 
 
-def test_the_control_socket_leaves_room_for_the_masters_temporary_name(monkeypatch) -> None:
-    """ssh binds a master at the path plus 17 characters, and macOS allows 104 bytes."""
+def test_the_control_socket_leaves_room_for_the_temporary_name(monkeypatch) -> None:
+    """ssh binds the shared connection at the path plus 17 characters; macOS allows 104 bytes."""
     import shutil
 
     base = Path("/tmp") / f"kcsb{os.getpid()}"  # flake-ok: a socket path must stay short
@@ -283,7 +283,8 @@ def test_a_wedged_shared_connection_is_closed_and_the_run_made_once_without(
     result = st.SshPodTransport(DEST).run('echo "KCHP-RESULT {}"\n', timeout_secs=default_timeout())
     assert result.exit_code == 0
     first, closed, again = calls(fake["log"])
-    assert "ControlMaster=auto" in first and "-O" in closed and "ControlPath=none" in again
+    shared = "ControlMaster=auto"  # wokeignore:rule=master
+    assert shared in first and "-O" in closed and "ControlPath=none" in again
 
 
 def test_no_ssh_client_is_named(tmp_path, monkeypatch) -> None:

@@ -21,7 +21,6 @@ pod passes the user manager's ``KIRO_API_KEY`` straight to its gateway.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,7 +37,7 @@ from kiro_crew.cloud import host_pod_job_key as job_key
 from kiro_crew.config.loader_credentials import CRED_KIRO_API_KEY, CRED_POD_KIRO_API_KEY
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import sign_in as pod_sign_in
-from kiro_crew.pod.config import PodConfig
+from kiro_crew.pod.config import PodConfig, environment_vars
 from kiro_crew.testing.synthetic_credentials import synth
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
@@ -119,15 +118,31 @@ def test_after_a_removal_the_pod_starts_signed_out(runner, tmp_path, monkeypatch
     monkeypatch.setattr(job_mod, "ROOT", str(home / "kirocrew-host-pods"))
     monkeypatch.setenv("KCHP_CONFINE", "1")
     monkeypatch.setenv("KCHP_LOGIN_PATH", "")
-    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "systemd" if runner == "unit" else "detached")
+    monkeypatch.setattr(
+        job_mod, "pod_runner", lambda: "systemd" if runner == "unit" else "detached"
+    )
     job_mod.write_state(POD, phase="up")
-    pods = crew / "pods"
-    pods.mkdir(parents=True, exist_ok=True)
-    (pods / f"{POD}.env").write_text(f"PORT='7811'\n{pod_sign_in.SIGN_IN_KEY}='api_key'\n")
+    monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(home / "unrelated-registry"))
+    with monkeypatch.context() as pod_process:
+        for k, v in job_mod.pod_env().items():
+            pod_process.setenv(k, v)
+        cfg = PodConfig.load()
+        # The service-manager definition must carry the CLI's registry even when
+        # the CLI itself has a confined HOME (as on a launchd host).
+        assert environment_vars(cfg)["KIROCREW_POD_ENV_DIR"] == str(cfg.pods_dir)
+        rt.write_env_file(cfg, POD, {"PORT": "7811", pod_sign_in.SIGN_IN_KEY: "api_key"})
     assert job_key.remove(job_mod) == {"removed": True, "key_saved": False}
-    recorded = rt._parse_env_text((pods / f"{POD}.env").read_text(encoding="utf-8"))
+    recorded = rt.read_env_file(cfg, POD)
+    assert cfg.pods_dir.is_relative_to(Path(job_mod.ROOT))
     assert recorded == {"PORT": "7811", pod_sign_in.SIGN_IN_KEY: job_key.SIGNED_OUT}
     _boot_env(runner, home, monkeypatch)
+    mode, env = _boot(home, recorded, tmp_path)
+    assert mode == pod_sign_in.MODE_NONE
+    _no_machine_key(env)
+    assert CARRIED_KEY not in json.dumps(env)
+    # A different pod's later delivery must not sign the old pod back in.
+    _carry(crew)
     mode, env = _boot(home, recorded, tmp_path)
     assert mode == pod_sign_in.MODE_NONE
     _no_machine_key(env)
@@ -208,8 +223,35 @@ def test_an_installed_driver_without_sign_in_is_not_used_on_an_attached_host(
     assert "--sign-in" not in host_job.able("/opt/kirocrew", "detached")
 
 
+def test_revocation_updates_the_existing_detached_registry(host_job) -> None:
+    root = Path(host_job.ROOT)
+    crew = Path(job_key.crew_dir(host_job))
+    _carry(crew)
+    host_job.write_state(POD, phase="up")
+    old = root / "home" / ".kiro" / "crew" / "pods" / f"{POD}.env"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("PORT='7811'\nSIGN_IN='api_key'\n", encoding="utf-8")
+    assert job_key.remove(host_job)["removed"] is True
+    assert rt._parse_env_text(old.read_text(encoding="utf-8")) == {
+        "PORT": "7811",
+        "SIGN_IN": "none",
+    }
+
+
+@pytest.mark.parametrize("phase", ["up", "failed"])
+def test_an_unknown_live_registry_is_not_reported_as_revoked(host_job, phase) -> None:
+    crew = Path(job_key.crew_dir(host_job))
+    _carry(crew)
+    # A status read in the pinned registry may mark a pod that ran outside it failed.
+    # It cannot attest that the old service has retired its restart record.
+    host_job.write_state(POD, phase=phase, pod={"status": "up"})
+    with pytest.raises(host_job.JobError) as error:
+        job_key.remove(host_job)
+    assert error.value.code == job_key.SAVE_FAILED
+    assert job_key.has_key(str(crew))  # Do not switch a still-keyed boot to host fallback.
+
+
 def test_the_flags_are_the_pod_clis_own() -> None:
     assert job_key.SIGNED_OUT == pod_sign_in.MODE_NONE
     assert {job_key.SIGN_IN_FLAG_KEY, job_key.SIGN_IN_FLAG_NONE} <= set(pod_sign_in.CLI_CHOICES)
     assert pod_sign_in.mode_from_flag(job_key.SIGN_IN_FLAG_KEY) == pod_sign_in.MODE_API_KEY
-    assert os.path.basename(job_key.POD_ENV_DIR) == "pods"

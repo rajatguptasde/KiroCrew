@@ -88,7 +88,9 @@ except ImportError:  # run on the host: the siblings the script wrote into the s
 
     try:  # only the attach lane's scripts carry it (``host_pod_scripts.KEY_FILES``)
         import host_pod_job_key as job_key  # type: ignore[no-redef]
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        if exc.name != "host_pod_job_key":
+            raise
         job_key = None  # type: ignore[assignment]
 
 ROOT = os.path.expanduser("~/kirocrew-host-pods")
@@ -630,6 +632,7 @@ def systemd_run(name: str, max_secs: int, body: list) -> None:
             "-p",
             "RuntimeMaxSec=%d" % max_secs,
             "--setenv=PATH=" + env()["PATH"],
+            *job_env.unit_controls(),
             sys.executable,
             os.path.abspath(__file__),
             *body,
@@ -644,7 +647,7 @@ def systemd_run(name: str, max_secs: int, body: list) -> None:
 
 #: Set by the attach lane's transport: this host's job never runs ``sudo``, so it uses a
 #: systemd unit only when lingering is already on, and the detached runner otherwise.
-SUDO_ENV = "KCHP_SUDO"
+SUDO_ENV = job_env.SUDO_ENV
 
 
 def _linger_now() -> bool:
@@ -1300,7 +1303,8 @@ def run_job(args: list) -> dict:
         out = up_pod(name, tree, deadline, key=key == "key")
         handle = last_document(out)
         handle.pop("token", None)
-        write_state(name, phase="up", pod=handle, boot_id=boot_id())
+        registry = job_env.pod_env_dir(ROOT) if job_key is not None else ""
+        write_state(name, phase="up", pod=handle, boot_id=boot_id(), pod_env_dir=registry)
         return {"phase": "up"}
     except JobError as exc:
         write_state(name, phase="failed", error="%s: %s" % (exc.code, exc.detail)[-TAIL:])
@@ -1372,6 +1376,17 @@ def pod_json(argv: list, code: str, timeout: float = 120) -> dict:
     return value
 
 
+def _cleanup_grace(phase: str) -> float:
+    """Seconds past ``key_wait``'s deadline that the worker's own cleanup may take.
+
+    The worker ends a wait nobody answered itself (signed out, the private half deleted),
+    under the key lock; a status read in that window must not stop the job.
+    """
+    if phase != "key_wait" or job_key is None:
+        return 0.0
+    return float(job_key.LOCK_SECS + GRACE_SECS)
+
+
 def liveness(name: str, state: dict) -> tuple:
     """``(state, alive)``: *state*, written as ``failed`` when its phase cannot go on.
 
@@ -1393,7 +1408,7 @@ def liveness(name: str, state: dict) -> tuple:
     now = time.time()
     since = float(state.get("phase_at") or state.get("updated_at") or 0)
     age = now - since
-    if alive and age <= PHASE_SECS[phase]:
+    if alive and age <= PHASE_SECS[phase] + _cleanup_grace(phase):
         return state, alive
     if not alive and phase == "starting" and age <= GRACE_SECS:
         return state, alive
@@ -1500,7 +1515,13 @@ def down(name: str) -> dict:
     for each in (unit(name), token_unit(name)):
         stop_job(each, name, if_active=True)
         reset_job(each, name)
-    result = pod_json([pod_bin(name), "pod", "down", name, "--json"], "down_failed", timeout=300)
+    output = must(
+        [pod_bin(name), "pod", "down", name, "--json"], "down_failed", timeout=300, pod=True
+    )
+    result = last_document(output)
+    if result.get("outcome") not in ("stopped", "reclaimed"):
+        detail = str(result.get("error") or "pod down did not report stopped or reclaimed")
+        raise JobError("down_failed", detail[-TAIL:])
     git = shutil.which("git") or "git"
     tree = os.path.join(ROOT, "wt", name)
     repo = os.path.join(ROOT, "repo")

@@ -15,10 +15,11 @@ what a script carries and what it prints:
   keeps the private half in ``pods/NAME/key.private`` (0600), and the job writes the public
   half and a fresh run id into the pod's state as the phase ``key_wait``. The gateway reads
   both from ``status`` and seals the pack to them. The phase lasts the job's
-  ``PHASE_SECS["key_wait"]`` (90 seconds) at most; then the private half is deleted, the state says ``key_wait_timed_out`` and the pod
-  goes up signed out.
+  ``PHASE_SECS["key_wait"]`` (90 seconds). Cleanup joins an in-flight delivery before
+  removing the private half. Without a delivery the pod goes up signed out.
 * **The pack.** The ``key NAME RUN`` verb reads the sealed pack, one line, from standard
-  input, never from an argument. Under the host-wide key lock it refuses unless this pod
+  input, never from an argument. Deliveries share the boot lock but serialize updates to
+  the shared key files with one another. A delivery refuses unless this pod
   waits in run *RUN* (``key_not_waiting``), then hands the pack to ``host_pod_key.py open``,
   which deletes the private half first, opens the pack, checks it is bound to this run,
   this pod and this receive key, and writes the key with :func:`save_key`. A second pack,
@@ -59,7 +60,7 @@ import re
 import secrets
 import sys
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 try:  # imported from the package (the gateway's tests)
     from . import host_pod_job_env as job_env
@@ -79,6 +80,8 @@ HELPER_SECS = 60
 PRIVATE_LEAF = "key.private"
 #: The host-wide lock every key verb holds, in the host pods folder.
 LOCK_LEAF = "key.lock"
+#: Serialize updates to the shared key files independently of pods that are building.
+WRITE_LOCK_LEAF = "key-write.lock"
 #: The helper the driver's Python runs (a sibling of this file).
 HELPER = "host_pod_key.py"
 #: The most characters of the pack read from standard input.
@@ -108,9 +111,9 @@ SIGN_IN_FLAG_KEY = "api-key"
 SIGN_IN_FLAG_NONE = "none"
 #: The ``SIGN_IN=`` value a removal records for every pod: the signed-out mode.
 SIGNED_OUT = "none"
-#: Where the pod CLI keeps each pod's env file, under its data home (``PodConfig.pods_dir``).
-POD_ENV_DIR = "pods"
 SIGN_IN_ENV_KEY = "SIGN_IN"
+#: Older detached jobs used the CLI's default inside their confined HOME.
+_LEGACY_POD_ENV_PARTS = ("home", ".kiro", "crew", "pods")
 #: The state keys this module writes for a pod.
 STATE_KEYS = ("key_run", "key_public", "key_python", "key_state", "key_error")
 
@@ -144,31 +147,50 @@ def _drop(path: str) -> None:
 
 
 @contextlib.contextmanager
-def _locked(j: Any, secs: float = LOCK_SECS, *, shared: bool = False) -> Iterator[bool]:
-    """Hold the host-wide key lock (*shared* for an ``up``); yields whether it was taken."""
+def _locked(
+    j: Any, secs: Optional[float] = LOCK_SECS, *, shared: bool = False, leaf: str = LOCK_LEAF
+) -> Iterator[bool]:
+    """Hold the named lock; a wait finishing a handoff must join its writer before cleanup."""
     os.makedirs(j.ROOT, exist_ok=True)
-    path = os.path.join(j.ROOT, LOCK_LEAF)
+    path = os.path.join(j.ROOT, leaf)
     try:  # create it, or open the one another verb made (never O_CREAT alone: Darwin)
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
     except FileExistsError:
         fd = os.open(path, os.O_RDWR | _NOFOLLOW)
     held = False
     try:
-        deadline = time.monotonic() + secs
-        while True:
-            try:
-                fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
-                held = True
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        if secs is None:
+            fcntl.flock(fd, mode)
+            held = True
+        else:
+            deadline = time.monotonic() + secs
+            while True:
+                try:
+                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    held = True
                     break
-                time.sleep(0.2)
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.2)
         yield held
     finally:
         if held:
             fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+@contextlib.contextmanager
+def _handoff(j: Any, secs: Optional[float] = LOCK_SECS) -> Iterator[None]:
+    """Exclude removal and other writers, but not another pod's boot."""
+    with _locked(j, secs, shared=True) as reader:
+        if not reader:
+            raise j.JobError(KEY_BUSY, "a key removal holds the lock")
+        with _locked(j, secs, leaf=WRITE_LOCK_LEAF) as writer:
+            if not writer:
+                raise j.JobError(KEY_BUSY, "another key handoff holds the lock")
+            yield
 
 
 def _last_json(text: str) -> dict:
@@ -278,30 +300,26 @@ def save_key(crew: str, key: str) -> str:
     return ""
 
 
-def record_signed_out(crew: str, name: str) -> bool:
-    """Record ``SIGN_IN='none'`` in pod *name*'s env file under *crew*; whether one was there.
-
-    The pod CLI's own format (``KEY='value'`` lines, ``pod/runtime.write_env_file``), read
-    and replaced through the folder's descriptor, never through a link.
-    """
-    with _crew_fd(crew) as dfd:
+def record_signed_out(root: str, name: str, parts: tuple = job_env.POD_ENV_PARTS) -> bool:
+    """Update the boot record the confined CLI reads, through no link in its registry path."""
+    with contextlib.ExitStack() as stack:
+        fd = stack.enter_context(_crew_fd(root))
         try:
-            pods = os.open(
-                POD_ENV_DIR, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW, dir_fd=dfd
-            )
+            for part in parts:
+                fd = os.open(
+                    part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW, dir_fd=fd
+                )
+                stack.callback(os.close, fd)
         except FileNotFoundError:
             return False
-        try:
-            leaf = name + ".env"
-            text = _read_at(pods, leaf)
-            if not text:
-                return False
-            line = "%s='%s'" % (SIGN_IN_ENV_KEY, SIGNED_OUT)
-            lines = [row for row in text.splitlines() if not row.startswith(SIGN_IN_ENV_KEY + "=")]
-            _write_at(pods, leaf, "\n".join(lines + [line]) + "\n")
-            return True
-        finally:
-            os.close(pods)
+        leaf = name + ".env"
+        text = _read_at(fd, leaf)
+        if not text:
+            return False
+        line = "%s='%s'" % (SIGN_IN_ENV_KEY, SIGNED_OUT)
+        lines = [row for row in text.splitlines() if not row.startswith(SIGN_IN_ENV_KEY + "=")]
+        _write_at(fd, leaf, "\n".join(lines + [line]) + "\n")
+        return True
 
 
 @contextlib.contextmanager
@@ -385,7 +403,8 @@ def wait(j: Any, name: str, python: str) -> float:
         while time.monotonic() < deadline and not j.read_state(name).get("key_state"):
             time.sleep(0.5)
     finally:
-        with _locked(j):
+        # A helper may still be writing its result when the receive window expires.
+        with _handoff(j, secs=None):
             _drop(private)
             if not j.read_state(name).get("key_state"):
                 _ended(j, name, WAIT_TIMED_OUT)
@@ -406,9 +425,7 @@ def deliver(j: Any, name: str, run_id: str) -> dict:
     pack = _pack_from_stdin()
     if not pack:
         raise j.JobError("invalid_argument", "pack")
-    with _locked(j) as held:
-        if not held:
-            raise j.JobError(KEY_BUSY, "another key verb holds the lock")
+    with _handoff(j):
         state = j.read_state(name)
         python = str(state.get("key_python") or "")
         waiting = state.get("phase") == "key_wait" and not state.get("key_state")
@@ -438,11 +455,23 @@ def remove(j: Any) -> dict:
             if j.read_state(name).get("phase") == "key_wait":
                 _ended(j, name, KEY_REMOVED)
         try:
-            removed = remove_key(crew_dir(j))
             for folder in glob.glob(os.path.join(j.ROOT, "pods", "*")):
                 name = os.path.basename(folder)
-                if j.NAME_RE.match(name):
-                    record_signed_out(crew_dir(j), name)
+                if not j.NAME_RE.match(name):
+                    continue
+                current = record_signed_out(j.ROOT, name)
+                legacy = record_signed_out(j.ROOT, name, _LEGACY_POD_ENV_PARTS)
+                if not (current or legacy):
+                    state = j.read_state(name)
+                    boot_recorded = state.get("phase") == "up" or bool(state.get("pod"))
+                    if boot_recorded and state.get("pod_env_dir") != job_env.pod_env_dir(j.ROOT):
+                        raise j.JobError(
+                            SAVE_FAILED,
+                            "stop the pod %s using its original registry before removing the key"
+                            % name,
+                        )
+            # Set the restart mode first: an api_key boot with no key falls back to host.
+            removed = remove_key(crew_dir(j))
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             raise j.JobError(SAVE_FAILED, type(exc).__name__) from None
     return {"removed": removed, "key_saved": False}

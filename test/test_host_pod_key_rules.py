@@ -15,6 +15,8 @@ and refuses an ``up`` while it fails.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import re
@@ -31,15 +33,18 @@ from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.cloud import api_key_seal as seal
 from kiro_crew.cloud import attach_engine as ae
-from kiro_crew.cloud import host_pod_job as job_mod
-from kiro_crew.cloud import host_pod_job_key as job_key
 from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.cloud import launch_job as lj
+from kiro_crew.cloud import ssh_pod_transport as st
 from kiro_crew.platform.interfaces_pods import PodRunResult, PodTransportError
 from kiro_crew.testing.synthetic_credentials import synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
+if sys.platform == "win32":
+    pytest.skip("the attach lane is POSIX", allow_module_level=True)
+
+from kiro_crew.cloud import host_pod_job as job_mod  # noqa: E402 - requires fcntl
+from kiro_crew.cloud import host_pod_job_key as job_key  # noqa: E402 - requires fcntl
 
 KEY = "ksk_" + synth(40, seed=31)
 RUN = "0123456789abcdef0123456789abcdef"
@@ -245,7 +250,7 @@ def test_a_wait_nobody_answers_ends_timed_out_with_no_private_half(host_job, mon
     host_job.write_state("p1", phase="provisioning")
     spent = job_key.wait(host_job, "p1", sys.executable)
     state = host_job.read_state("p1")
-    assert 1 <= spent < 30
+    assert spent >= host_job.PHASE_SECS["key_wait"]
     assert state["key_state"] == job_key.NOT_DELIVERED
     assert state["key_error"] == job_key.WAIT_TIMED_OUT
     assert not state["key_public"] and not state["key_run"]
@@ -282,6 +287,45 @@ def test_a_pack_for_no_waiting_run_never_reaches_the_helper(host_job, monkeypatc
 def test_a_wait_without_a_usable_python_lets_the_pod_go_up_signed_out(host_job) -> None:
     job_key.wait(host_job, "p1", "")
     assert host_job.read_state("p1")["key_error"] == job_key.PYTHON_UNUSABLE
+
+
+def test_another_pod_can_receive_during_a_keyed_boot_but_removal_waits(
+    host_job, monkeypatch
+) -> None:
+    crew = job_key.crew_dir(host_job)
+    assert job_key.save_key(crew, KEY) == ""
+    host_job.write_state("p1", key_state=job_key.DELIVERED)
+    host_job.write_state("p2", phase="key_wait", key_run=RUN, key_python=sys.executable)
+    folder = host_job.pod_dir("p2")
+    public = _helper("receive", folder)["public"]
+    pack = seal.seal(seal.pod_pack(KEY, "api_key", run=RUN, pod="p2", public=public), public)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(pack + "\n"))
+    # Take real independent flock descriptors; a conflict needs no polling in this test.
+    lock = job_key._locked
+    monkeypatch.setattr(job_key, "_locked", lambda job, *_, **kw: lock(job, 0, **kw))
+    with job_key.up_sign_in(host_job, "p1") as mode:
+        assert mode == job_key.SIGN_IN_FLAG_KEY
+        assert job_key.deliver(host_job, "p2", RUN) == {"key": job_key.DELIVERED}
+        with pytest.raises(host_job.JobError) as error:
+            job_key.remove(host_job)
+        assert error.value.code == job_key.KEY_BUSY and job_key.has_key(crew)
+    assert job_key.remove(host_job)["removed"] is True
+
+
+def test_wait_never_changes_the_delivery_state_without_its_lock(host_job, monkeypatch) -> None:
+    @contextlib.contextmanager
+    def busy(*_args, **_kwargs):
+        yield False
+
+    monkeypatch.setitem(host_job.PHASE_SECS, "key_wait", 0)
+    monkeypatch.setattr(job_key, "_locked", busy)
+    host_job.write_state("p1", phase="provisioning")
+    with pytest.raises(host_job.JobError) as error:
+        job_key.wait(host_job, "p1", sys.executable)
+    assert error.value.code == job_key.KEY_BUSY
+    state = host_job.read_state("p1")
+    assert state["key_state"] == "" and state["key_run"] and state["key_public"]
+    assert (Path(host_job.pod_dir("p1")) / job_key.PRIVATE_LEAF).is_file()
 
 
 # ── the verb on the wire ──
@@ -346,6 +390,13 @@ def removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
     monkeypatch.setattr(hosts, "grant_refusal", lambda _app: "")
     lane = _Lane()
+    monkeypatch.setattr(
+        st, "read_config", lambda *_: st.SshConfig("u", "h.example.test", 22, True, False)
+    )
+    monkeypatch.setattr(
+        "kiro_crew.cloud.pod_key_seam._pod_sign_in",
+        lambda: SimpleNamespace(saved_mode=lambda: "host"),
+    )
     monkeypatch.setattr(hpk, "_transport", lambda _job: lane)
     monkeypatch.setattr(ae.AttachEngine, "pod_transport", lambda self, **_kw: lane)
     monkeypatch.setattr("kiro_crew.cloud.pod_key_seam.has_pod_key_to_send", lambda: False)
@@ -359,7 +410,12 @@ def removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def attach() -> Any:
         job = await ha.create(
-            state, app="app1", destination="u@h.example.test", port=0, label="", facts={}
+            state,
+            app="app1",
+            destination="u@h.example.test",
+            port=0,
+            label="",
+            facts={"user": "u", "hostname": "h.example.test", "resolved_port": 22},
         )
         facts = {"key_delivered": True, "preflight": {"ok": True}, "folder_made": True}
         return await ha.update_facts(state, job.id, facts)
@@ -383,11 +439,94 @@ def test_a_failed_removal_keeps_the_host_pending_whoever_ran_it(removal) -> None
     assert fresh.attach["key_remove_error"] == error
 
 
-def test_a_pending_removal_runs_first_and_refuses_an_up_while_it_fails(removal) -> None:
-    _run(hpk.after_sign_in_change(removal.state))
+def test_first_delivery_rechecks_the_choice_after_recording_the_host(removal, monkeypatch) -> None:
+    from kiro_crew.cloud import pod_key_seam
+
+    state, job = removal.state, removal.job
+    job.attach.update(key_acknowledged=True, key_delivered=False)
+    state.cloud_launch_store.save(job)
+    removal.lane.reachable = True
+    choice = {"key": KEY}
+    monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: bool(choice["key"]))
+    monkeypatch.setattr(pod_key_seam, "pod_key_to_send", lambda: choice["key"])
+    note = ha.update_facts
+
+    async def withdraw_before_write(state, job_id, facts):
+        if facts.get("key_sent_at"):
+            choice["key"] = ""
+            await hpk.after_sign_in_change(state)
+        return await note(state, job_id, facts)
+
+    monkeypatch.setattr(ha, "update_facts", withdraw_before_write)
+    answer = {"key_run": RUN, "key_public": seal.new_receiver()[1]}
+    _run(hpk._send(state, job.id, "p1", removal.lane, answer))
+    assert "key" not in removal.lane.verbs
+
+
+def test_first_contact_recovers_a_withdrawal_without_a_pending_mark(removal) -> None:
+    removal.lane.reachable = True
+    job = removal.job
+    job.app_pods = ["p1"]
+    removal.state.cloud_launch_store.save(job)
+    assert not job.attach.get("key_remove_pending")
+    state = SimpleNamespace(
+        owner_id="o", cloud_launch_store=lj.LaunchJobStore(removal.state.cloud_launch_store.root)
+    )
+    sdk = hosts.AppHostsSDK("app1", http_app={"state": state})
+    _run(sdk.pod(job.id, "status", "p1"))
+    assert removal.lane.verbs == ["key_remove", "status"]
+    assert not hpk.may_hold_key(state.cloud_launch_store.get(job.id))
+
+
+def test_an_unread_mode_is_not_a_withdrawal(removal, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.cloud.pod_key_seam._pod_sign_in", lambda: None)
     sdk = hosts.AppHostsSDK("app1", http_app={"state": removal.state})
     with pytest.raises(hosts.AppHostRefused) as refused:
-        _run(sdk.pod(removal.job.id, "up", "p1", checkout="/x", commit="a" * 40))
+        _run(sdk.pod(removal.job.id, "restart", "p1"))
+    assert refused.value.code == hpk.KEY_REMOVE_FAILED
+    assert not removal.lane.verbs
+    assert removal.state.cloud_launch_store.get(removal.job.id).attach["key_delivered"]
+
+
+def test_reenabling_key_mode_does_not_erase_an_interrupted_withdrawal(removal, monkeypatch) -> None:
+    from aiohttp import web
+
+    from kiro_crew.cloud import pod_key_seam
+    from kiro_crew.dashboard.handlers import pod_sign_in
+    from kiro_crew.owner_actions import kinds_pods
+    from kiro_crew.owner_actions.model import Actor
+
+    choice = {"key_mode": False}
+
+    async def save_choice(args, caller, *, owner):
+        choice["key_mode"] = True
+        return web.json_response({"ok": True})
+
+    monkeypatch.setattr(pod_sign_in, "save_choice", save_choice)
+    monkeypatch.setattr(
+        pod_key_seam,
+        "_pod_sign_in",
+        lambda: SimpleNamespace(saved_mode=lambda: "api_key" if choice["key_mode"] else "host"),
+    )
+    monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: choice["key_mode"])
+    actor = Actor(via="page", host_owner=True)
+    status, _ = _run(kinds_pods.set_mode(removal.state, {"mode": "api_key"}, actor))
+    assert status == 200
+    removal.lane.reachable = True
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    assert not _run(hpk.pending_first(removal.state, job))
+    assert removal.lane.verbs == ["key_remove"]
+
+
+@pytest.mark.parametrize("verb", ["up", "restart"])
+def test_a_pending_removal_runs_first_and_refuses_to_boot_while_it_fails(removal, verb) -> None:
+    _run(hpk.after_sign_in_change(removal.state))
+    removal.job = removal.state.cloud_launch_store.get(removal.job.id)
+    removal.job.app_pods = ["p1"]
+    removal.state.cloud_launch_store.save(removal.job)
+    sdk = hosts.AppHostsSDK("app1", http_app={"state": removal.state})
+    with pytest.raises(hosts.AppHostRefused) as refused:
+        _run(sdk.pod(removal.job.id, verb, "p1", checkout="/x", commit="a" * 40))
     assert refused.value.code == hpk.KEY_REMOVE_FAILED
     assert removal.lane.verbs[-1] == "key_remove"
     removal.lane.reachable = True

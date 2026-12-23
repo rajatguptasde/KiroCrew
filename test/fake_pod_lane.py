@@ -148,7 +148,7 @@ elif verb == "down":
         os.remove(os.path.join(STATE, name + ".json"))
     except OSError:
         pass
-    out({"outcome": "reclaimed" if d else "absent"})
+    out({"outcome": "reclaimed"})
 else:
     sys.exit(2)
 '''.replace("@TOKEN@", FAKE_POD_TOKEN)

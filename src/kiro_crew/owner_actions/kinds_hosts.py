@@ -167,6 +167,7 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     except PodTransportError as exc:
         return _refuse(actor, op, resources, "ssh_config_unreadable", str(exc), 400)
     facts = {
+        "resolved_port": seen.port,
         "user": seen.user,
         "hostname": seen.hostname,
         "host_key_checked": seen.host_key_checked,
@@ -338,6 +339,10 @@ async def check(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
             return refusal
     key_ack = asked_key and actor.answered_for_this
     must_read = asked_key and not key_ack
+    if key_ack and not await asyncio.to_thread(hpk.recipient_matches, job):
+        return _refuse(
+            actor, CHECK_OPERATION, f"job={job.id}", hpk.RECIPIENT_CHANGED, hpk.RECIPIENT_NOTE, 409
+        )
     removal_error = await hpk.pending_first(state, job)
     preflight = await ha.preflight(job)
     facts = {**ha.preflight_facts(preflight), **({"key_acknowledged": True} if key_ack else {})}

@@ -19,7 +19,7 @@ key，或者让用户手动去做kiro-cli登录" (so that when we start a new po
 longer need to configure the API key again, or have the user do the kiro-cli login by hand).
 
 ## Evidence
-Placeholder: the maintainer restates this decision on the pull request that adds this
-entry, and this line then links that comment. Implementation: `cloud/launch_api_key.py`,
+The maintainer's statement on the pull request that adds this entry:
+https://github.com/kirodotdev/KiroCrew/pull/57516#issuecomment-7984310249. An AI agent posted it from the maintainer's account on the maintainer's instruction; the maintainer did not type it. Implementation: `cloud/launch_api_key.py`,
 `cloud/api_key_handoff.py`, `cloud/api_key_seal.py`, `cli_kas_api_key.py`,
 `dashboard/handlers/kas_api_key_save.py`.

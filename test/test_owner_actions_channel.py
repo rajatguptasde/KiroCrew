@@ -47,14 +47,14 @@ class SpawnOnlyDispatcher:
 
 
 @pytest.fixture(autouse=True)
-def channel(monkeypatch) -> Any:
+def channel(_floor_monkeypatch) -> Any:
     seam.clear_channel_delivery_hooks()
     seam.register_channel_delivery("telegram", FakeDispatcher().deliver_spawn_approval)
 
     async def permitted(channel: str) -> bool:
         return True
 
-    monkeypatch.setattr(seam, "channel_inbound_permitted", permitted)
+    _floor_monkeypatch.setattr(seam, "channel_inbound_permitted", permitted)
     _PRESS.update(answer=True, asked=[])
     yield
     seam.clear_channel_delivery_hooks()

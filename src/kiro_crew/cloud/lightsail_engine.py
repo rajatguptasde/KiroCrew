@@ -26,10 +26,9 @@ restart resumes where it stopped:
 6. ``install``: one Run Command that starts the install once and waits for it. A gateway
    that runs from a checkout ships its own source, as the EC2 lane does.
 
-A failure before the create call, or a refusal of the create call itself, created nothing
-(``created_nothing``). Any later failure leaves an instance, and the launch job's rollback
-calls :meth:`LightsailLaunchEngine.teardown`, which deletes it, deregisters every node
-tagged with the launch and deletes its activation.
+A refused instance create counts as ``created_nothing`` only when the name is absent and
+its activation was removed. A fresh launch checks that its name is free before creating
+an activation; an occupied name is never passed to rollback.
 """
 
 from __future__ import annotations
@@ -68,6 +67,7 @@ HOST_IDENTITY_MISMATCH = "host_identity_mismatch"
 INSTALL_FAILED = "host_install_failed"
 PHASE_TIMED_OUT = "phase_timed_out"
 NODE_GONE = "host_node_gone"
+CLEANUP_FAILED = "host_cleanup_failed"
 
 #: Phase deadlines, in seconds.
 PORTS_SECS = 120
@@ -177,6 +177,7 @@ class LightsailLaunchEngine:
         run: Optional[Callable[..., Any]] = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
         resolve_ref: Optional[Callable[[], str]] = None,
         staging: Callable[[], Any] = _staging,
         ship_source: Optional[Callable[[], bool]] = None,
@@ -187,6 +188,7 @@ class LightsailLaunchEngine:
         self._run = run
         self._sleep = sleep
         self._clock = clock
+        self._wall_clock = wall_clock
         self._resolve_ref = resolve_ref
         self._staging = staging
         self._ship_source = ship_source or (lambda: source_mod.find_repo_root() is not None)
@@ -324,6 +326,7 @@ class LightsailLaunchEngine:
         on_progress: Optional[Callable[[str], None]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
         lane_state: Any = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
     ) -> str:
         say = on_progress or (lambda _text: None)
         notes = lane_state if lane_state is not None else _Notes()
@@ -347,19 +350,26 @@ class LightsailLaunchEngine:
                 raise _failure(NOT_OFFERED_HERE, f"Lightsail offers no available zone in {region}")
         except AWSError as exc:
             raise _created_nothing(exc)
-        say("Creating the activation")
         try:
-            activation = ssm_hybrid.create_activation(
-                role=iam_lightsail.NODE_ROLE_NAME,
-                instance_name=name,
-                tag=tag,
-                expiry_minutes=ACTIVATION_MINUTES,
-                profile=profile,
-                region=region,
-                call=call,
-            )
-        except AWSError as exc:
+            if self._exists(name, profile, region):
+                raise AWSError(
+                    f"The Lightsail instance name {name} is already in use; launch again."
+                )
+            if on_tag_checked is not None:
+                on_tag_checked()
+        except Exception as exc:
+            setattr(exc, "tag_unverified", True)
             raise _created_nothing(exc)
+        say("Creating the activation")
+        activation = ssm_hybrid.create_activation(
+            role=iam_lightsail.NODE_ROLE_NAME,
+            instance_name=name,
+            tag=tag,
+            expiry_minutes=ACTIVATION_MINUTES,
+            profile=profile,
+            region=region,
+            call=call,
+        )
         notes.put(activation_id=activation.activation_id)
         self._check_cancel(cancelled)
         say(f"Creating the Lightsail host ({bundle.bundle_id})")
@@ -367,12 +377,10 @@ class LightsailLaunchEngine:
             self._create(name, zones[0], bundle.bundle_id, activation, tag, profile, region)
         except AWSError as exc:
             if self._refused(exc) and not self._exists(name, profile, region):
-                ssm_hybrid.delete_activation(
-                    activation.activation_id, profile=profile, region=region, call=call
-                )
+                self._delete_activation(activation.activation_id, profile, region)
                 raise _created_nothing(_scrubbed(exc, activation)) from None
             raise _scrubbed(exc, activation) from None
-        notes.put(created_at=self._clock())
+        notes.put(created_wall_at=self._wall_clock())
         self._close_ports(name, notes, profile, region, say)
         return self._finish(name, tag, notes, profile, region, say, cancelled)
 
@@ -400,13 +408,14 @@ class LightsailLaunchEngine:
                 f"Kiro Crew restarted during this setup, and the Lightsail host {name} was "
                 "never created."
             )
-        leftover = self._activation_of(name, profile, region)
-        if notes.get("node") and leftover:
-            # Proven before the restart, the activation not yet deleted: delete it now.
-            ssm_hybrid.delete_activation(leftover, profile=profile, region=region, call=self._aws())
+        if notes.get("node"):
+            for activation_id in self._live_activations(name, profile, region):
+                self._delete_activation(activation_id, profile, region)
         elif not notes.get("activation_id"):
-            notes.put(activation_id=leftover)
-        if not notes.get("ports_open_secs"):
+            active = self._live_activations(name, profile, region)
+            if len(active) == 1:
+                notes.put(activation_id=active[0])
+        if not (notes.get("ports_open_secs") or notes.get("ports_closed")):
             self._close_ports(name, notes, profile, region, say)
         return self._finish(name, tag, notes, profile, region, say, None)
 
@@ -453,8 +462,10 @@ class LightsailLaunchEngine:
         """
         call = self._aws()
         say("Closing the host's public ports")
-        started = float(notes.get("created_at") or self._clock())
-        deadline = started + PORTS_SECS
+        started = self._clock()
+        created = notes.get("created_wall_at")
+        elapsed = 0.0 if created is None else max(0.0, self._wall_clock() - created)
+        deadline = started + max(0.0, PORTS_SECS - elapsed)
         while True:
             try:
                 lightsail.close_public_ports(name, profile=profile, region=region, call=call)
@@ -468,10 +479,17 @@ class LightsailLaunchEngine:
                     "Lightsail did not let the host's public ports be closed in time",
                 )
             self._sleep(PORTS_POLL_SECS)
-        window = max(1, int(round(self._clock() - started)))
-        notes.put(ports_open_secs=window)
-        notes.note(PORTS_NOTE.format(secs=window))
-        say(PORTS_NOTE.format(secs=window))
+        if created is None:
+            # The create may have succeeded just before a crash, or only an old monotonic
+            # reading survived. Neither tells how long the ports were open across boots.
+            text = "The host's public ports are closed. The time they were open is unknown."
+            notes.put(ports_closed=True)
+        else:
+            window = max(1, int(round(elapsed + self._clock() - started)))
+            text = PORTS_NOTE.format(secs=window)
+            notes.put(ports_open_secs=window)
+        notes.note(text)
+        say(text)
 
     def _refused(self, exc: AWSError) -> bool:
         return service_error_code(exc.stderr or "") in _CREATE_REFUSED
@@ -482,7 +500,13 @@ class LightsailLaunchEngine:
             is not None
         )
 
-    def _activation_of(self, name: str, profile: str, region: str) -> str:
+    def _delete_activation(self, activation_id: str, profile: str, region: str) -> None:
+        if not ssm_hybrid.delete_activation(
+            activation_id, profile=profile, region=region, call=self._aws()
+        ):
+            raise _failure(CLEANUP_FAILED, f"could not delete activation {activation_id}")
+
+    def _live_activations(self, name: str, profile: str, region: str) -> list[str]:
         data = self._aws()(
             [
                 "ssm",
@@ -494,9 +518,10 @@ class LightsailLaunchEngine:
             region,
             action="ssm:DescribeActivations",
         )
-        rows = (data.get("ActivationList") or []) if isinstance(data, dict) else []
-        ids = [str(r.get("ActivationId", "")) for r in rows if isinstance(r, dict)]
-        return next((i for i in ids if i), "")
+        rows = data.get("ActivationList") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise _failure(CLEANUP_FAILED, "could not read the list of activations")
+        return [str(row["ActivationId"]) for row in rows if row.get("DefaultInstanceName") == name]
 
     @staticmethod
     def _check_cancel(cancelled: Optional[Callable[[], bool]]) -> None:
@@ -572,9 +597,11 @@ class LightsailLaunchEngine:
         say("Checking the host is this launch's")
         try:
             node, ec2_id = self._prove(name, rows, activation_id, profile, region)
-            notes.put(node=node, ec2_id=ec2_id)
-        finally:
-            ssm_hybrid.delete_activation(activation_id, profile=profile, region=region, call=call)
+        except AWSError:
+            self._delete_activation(activation_id, profile, region)
+            raise
+        notes.put(node=node, ec2_id=ec2_id)
+        self._delete_activation(activation_id, profile, region)
         return node
 
     def _prove(
@@ -609,7 +636,9 @@ class LightsailLaunchEngine:
             )
         return node, expected
 
-    def _source(self, tag: str, node: str, profile: str, region: str) -> lightsail_install.Source:
+    def _source(
+        self, tag: str, node: str, notes: Any, profile: str, region: str
+    ) -> lightsail_install.Source:
         """What the host installs: this checkout's own source when the gateway runs from one
         (shipped as the EC2 lane ships it), else this build's release tag."""
         if not self._ship_source():
@@ -624,6 +653,10 @@ class LightsailLaunchEngine:
         if not role_id:
             raise _failure(INSTALL_FAILED, f"the role {iam_lightsail.NODE_ROLE_NAME} has no id")
         key = iam_lightsail.source_key(role_id, node, tag)
+        previous_key = notes.get("source_key")
+        if previous_key and previous_key != key:
+            self._delete_source(tag, previous_key, profile, region)
+        notes.put(source_key=key)
         bucket, key = self._upload(tag, profile, region, key=key)
         account = source_mod._account_from_bucket(bucket)
         return lightsail_install.Source(bucket=bucket, key=key, account=account, region=region)
@@ -637,7 +670,7 @@ class LightsailLaunchEngine:
         region: str,
         say: Callable[[str], None],
     ) -> None:
-        source = self._source(tag, node, profile, region)
+        source = self._source(tag, node, notes, profile, region)
         say("Installing Kiro Crew on the host (about 10 minutes)")
         try:
             got = self._command(
@@ -648,8 +681,10 @@ class LightsailLaunchEngine:
                 INSTALL_SECS + 120,
             )
         finally:
-            if source.shipped:
-                self._delete(tag, profile, region, key=source.key)
+            key = notes.get("source_key")
+            if key:
+                self._delete_source(tag, key, profile, region)
+                notes.put(source_key="")
         state = lightsail_install.parse_state(getattr(got, "stdout", "") or "")
         if state != lightsail_install.STATE_DONE:
             raise _failure(
@@ -657,6 +692,13 @@ class LightsailLaunchEngine:
                 f"the host's install ended {state or 'without reporting how it went'}",
             )
         notes.put(installed=True)
+
+    def _delete_source(self, tag: str, key: str, profile: str, region: str) -> None:
+        result = self._delete(tag, profile, region, key=key)
+        if result.get("removed") is not True:
+            raise _failure(
+                CLEANUP_FAILED, f"could not delete source object {key}: {result.get('error', '')}"
+            )
 
     def _ref(self) -> str:
         if self._resolve_ref is not None:
@@ -704,19 +746,34 @@ class LightsailLaunchEngine:
     def resource_exists(self, *, tag: str, profile: str, region: str) -> bool:
         return self._exists(lightsail.instance_name(tag), profile, region)
 
-    def teardown(self, *, tag: str, profile: str, region: str) -> bool:
-        """Delete the instance, its nodes and its activation; True once all are gone."""
+    def teardown(
+        self, *, tag: str, profile: str, region: str, source_key: str = "", ec2_id: str = ""
+    ) -> bool:
+        """Remove only this launch's resources, including any source object left after install."""
         call = self._aws()
         name = lightsail.instance_name(tag)
-        # Read first: a delete is authorized on the instance's tags, so a delete of one
-        # already gone is refused as access denied rather than answered "not found".
-        if self._exists(name, profile, region):
+        instance = lightsail.get_instance(name, profile=profile, region=region, call=call)
+        if instance is not None:
+            if ec2_id:
+                current_id = lightsail.ec2_instance_id(instance)
+                if not current_id:
+                    raise _failure(
+                        CLEANUP_FAILED,
+                        f"Could not verify the identity of {name}; nothing was removed.",
+                    )
+                if current_id != ec2_id:
+                    raise _failure(
+                        HOST_IDENTITY_MISMATCH,
+                        f"The name {name} now belongs to another instance; nothing was removed.",
+                    )
             lightsail.delete_instance(name, profile=profile, region=region, call=call)
+        # Revoke enrollment before listing nodes so no new registration can race cleanup.
+        for activation_id in self._live_activations(name, profile, region):
+            self._delete_activation(activation_id, profile, region)
         for node in self._nodes(tag, profile, region):
             ssm_hybrid.deregister_node(node, profile=profile, region=region, call=call)
-        leftover = self._activation_of(name, profile, region)
-        if leftover:
-            ssm_hybrid.delete_activation(leftover, profile=profile, region=region, call=call)
+        if source_key:
+            self._delete_source(tag, source_key, profile, region)
         try:
             self._wait(
                 "the host going away",
@@ -726,7 +783,9 @@ class LightsailLaunchEngine:
             )
         except AWSError:
             return False
-        return not self._nodes(tag, profile, region)
+        return not self._nodes(tag, profile, region) and not self._live_activations(
+            name, profile, region
+        )
 
     def _nodes(self, tag: str, profile: str, region: str) -> list[str]:
         """Every managed node carrying this launch's tag, online or not."""

@@ -47,12 +47,12 @@ def _offer(monkeypatch, *lanes) -> None:
     )
 
 
-def _sizes(state) -> dict:
+def _sizes(state) -> dict:  # noqa: F811
     return {p["id"]: p["sizes"] for p in _run(_sdk(state).providers())}
 
 
 def test_a_lane_with_its_own_sizes_is_offered_only_those_the_owner_allows(
-    granted, rows, limits, state, monkeypatch
+    granted, rows, limits, state, monkeypatch  # noqa: F811
 ) -> None:
     _offer(monkeypatch, BUILTIN_REMOTE_PROVISIONER, OTHER)
     assert _sizes(state) == {"aws_ec2": ["light", "light-x86"], "other_lane": [], "ssh_attach": []}
@@ -63,7 +63,7 @@ def test_a_lane_with_its_own_sizes_is_offered_only_those_the_owner_allows(
 
 
 def test_a_size_the_lane_does_not_know_is_refused_before_anything_is_created(
-    granted, rows, limits, state, engine, monkeypatch
+    granted, rows, limits, state, engine, monkeypatch  # noqa: F811
 ) -> None:
     _offer(monkeypatch, BUILTIN_REMOTE_PROVISIONER, OTHER)
     # "light" is in the owner's list, but this lane does not launch it.

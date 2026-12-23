@@ -87,6 +87,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
     before = transport.counts()
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     for _ in range(3):
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - the 127.0.0.1 link pod_open returned
         with urllib.request.urlopen(opened["url"], timeout=default_timeout()) as page:
             assert page.status == 200
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))

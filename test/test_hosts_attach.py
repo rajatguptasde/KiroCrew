@@ -85,7 +85,12 @@ def _run(coro: Any) -> Any:
 def _attach(world: Any, app: str = APP, dest: str = DEST, port: int = 0) -> Any:
     return _run(
         ha.create(
-            world.state, app=app, destination=dest, port=port, label="lab", facts={"user": "u"}
+            world.state,
+            app=app,
+            destination=dest,
+            port=port,
+            label="lab",
+            facts={"user": "fakeuser", "hostname": dest},
         )
     )
 
@@ -97,7 +102,7 @@ def test_an_attach_records_a_host_on_the_attach_lane_for_the_app(world) -> None:
     assert fresh.profile == DEST and fresh.status == lj.DONE
     assert hosts.host_view(fresh)["steps"] == []
     assert fresh.region == "" and fresh.expires_at == 0 and fresh.instance_id == ""
-    assert fresh.attach["port"] == 2222 and fresh.attach["user"] == "u"
+    assert fresh.attach["port"] == 2222 and fresh.attach["user"] == "fakeuser"
     assert ae.attach_port(fresh) == 2222
     sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
     assert [h["job_id"] for h in _run(sdk.list())] == [job.id]
@@ -117,7 +122,7 @@ def test_an_attached_host_view_says_detach_and_its_own_facts(world) -> None:
     view = hosts.host_view(fresh)
     assert view["removal"] == "detach"
     attach = view["attach"]
-    assert attach["port"] == 2222 and attach["remote_user"] == "u"
+    assert attach["port"] == 2222 and attach["remote_user"] == "fakeuser"
     assert attach["hostname"] == "box.example" and attach["via_proxy"] is True
     assert attach["host_key_checked"] is False and attach["attached_at"] > 0
     assert attach["preflight"]["driver"] == "bootstrap"
@@ -136,7 +141,23 @@ def test_an_attach_has_its_own_limit_and_never_twice(world) -> None:
     with pytest.raises(ha.AttachRefused) as limit:
         _attach(world, dest="box-three")
     assert limit.value.code == ha.ATTACH_LIMIT_REACHED
-    _attach(world, app=OTHER)
+    _attach(world, app=OTHER, dest="box-four")
+
+
+@pytest.mark.parametrize("typed", [DEST, "  builder@BOX.Example.TEST "])
+def test_an_address_another_app_has_attached_is_refused_before_anything_is_made(
+    world, typed
+) -> None:
+    _attach(world)
+    before = sorted(j.id for j in world.state.cloud_launch_store.list())
+    with pytest.raises(ha.AttachRefused) as taken:
+        _attach(world, app=OTHER, dest=typed)
+    assert taken.value.code == ha.ATTACHED_FOR_ANOTHER_APP and APP in taken.value.detail
+    assert sorted(j.id for j in world.state.cloud_launch_store.list()) == before
+    # Another port, or the same machine under another alias, is another address.
+    _attach(world, app=OTHER, port=2222)
+    _attach(world, app=OTHER, dest="another-alias")
+    assert ha.address(" Builder@BOX.test ", 0) == ("Builder", "box.test", 0)
 
 
 def test_no_machine_is_attached_while_the_owners_limits_cannot_be_read(world, monkeypatch) -> None:
@@ -176,7 +197,7 @@ def test_a_pod_verb_on_an_attached_host_goes_over_ssh(world) -> None:
     sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
     view = _run(sdk.pod(job.id, "status", "p1"))
     assert view["phase"] == "" and view["status"] == "down"
-    (argv,) = calls(world.log)
+    (argv,) = [argv for argv in calls(world.log) if "-G" not in argv]
     assert argv[argv.index("--") + 1] == DEST
 
 
@@ -209,6 +230,218 @@ def test_clean_deletes_the_host_pods_folder_and_nothing_else(world) -> None:
     assert not (world.host.home / "kirocrew-host-pods").exists()
     assert (world.host.home / "keep.txt").read_text(encoding="utf-8") == "mine\n"
     assert info["left_behind"] == "Nothing this product made is left on the host."
+
+
+@pytest.mark.parametrize("app", [APP, OTHER])
+def test_clean_keeps_a_folder_shared_through_another_ssh_alias(world, app, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_SSH_G", "user fakeuser\nhostname box.example.test\nport 2222\n")
+    facts = {"user": "fakeuser", "hostname": "box.example.test", "resolved_port": 2222}
+    job = _with_pod(world)
+    job = _run(ha.update_facts(world.state, job.id, facts))
+    other = _run(
+        ha.create(
+            world.state,
+            app=app,
+            destination="second-alias",
+            label="",
+            port=2222,
+            facts={**facts, "hostname": "BOX.example.test"},
+        )
+    )
+    other.app_pods = ["p2"]
+    world.state.cloud_launch_store.save(other)
+    pods = world.host.home / "kirocrew-host-pods" / "pods"
+    (pods / "p2").mkdir()
+
+    updated, info = _run(ha.detach(world.state, job, clean=True))
+    assert updated.removed_at and info["pods_stopped"] == ["p1"]
+    assert not info["cleaned"] and (pods / "p2").is_dir() and not (pods / "p1").exists()
+    assert "another attachment" in info["left_behind"]
+    assert world.state.cloud_launch_store.get(other.id).app_pods == ["p2"]
+    assert any(
+        r["operation"] == "hosts.pod.key_remove" and r["outcome"] == "allowed" for r in world.rows
+    )
+    _, last = _run(ha.detach(world.state, other, clean=True))
+    assert last["cleaned"] and not pods.parent.exists()
+
+
+@pytest.mark.parametrize(
+    "different", [{"user": "other"}, {"hostname": "other.test"}, {"resolved_port": 2222}]
+)
+def test_another_ssh_account_does_not_prevent_clean(world, different) -> None:
+    job = _attach(world)
+    job = _run(ha.update_facts(world.state, job.id, {"resolved_port": 22}))
+    other = _attach(world, app=OTHER, dest="second-alias")
+    _run(ha.update_facts(world.state, other.id, {"resolved_port": 22, **different}))
+    _, info = _run(ha.detach(world.state, job, clean=True))
+    assert info["cleaned"]
+
+
+def test_detach_stops_a_pod_reserved_after_the_callers_snapshot(world) -> None:
+    from kiro_crew.apps import host_pods_sdk as pods
+
+    job = _attach(world)
+    assert _run(pods._reserve(world.state, job.id, "p1", hosts._Row("hosts.pod")))
+    (world.host.home / "kirocrew-host-pods" / "pods" / "p1").mkdir(parents=True)
+    _, info = _run(ha.detach(world.state, job))
+    assert info["pods_stopped"] == ["p1"]
+
+
+def test_detach_closes_pod_admission_before_cleanup(world, monkeypatch) -> None:
+    from kiro_crew.apps import host_pods_sdk as pods
+
+    async def reserve_during_cleanup(state, job_id):
+        with pytest.raises(hosts.AppHostRefused) as caught:
+            await pods._reserve(state, job_id, "late", hosts._Row("hosts.pod"))
+        assert caught.value.code == pods.HOST_NOT_READY
+
+    monkeypatch.setattr(pods, "close_job_forwards", reserve_during_cleanup)
+    updated, _ = _run(ha.detach(world.state, _attach(world)))
+    assert updated.removed_at
+
+
+@pytest.mark.parametrize("verb", ["up", "status", "restart", "down", "logs", "api", "open"])
+def test_repointed_alias_takes_no_remote_pod_operation(world, monkeypatch, verb) -> None:
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.apps import pods_sdk
+    from kiro_crew.cloud import host_pod_bundle as bundle
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}, "resolved_port": 22}))
+    monkeypatch.setenv("FAKE_SSH_G", "user fakeuser\nhostname other.test\nport 22\n")
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("github", b"", ""))
+
+    async def owner(*args):
+        return ""
+
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", owner)
+    sent = []
+
+    def remote(*args, **kwargs):
+        sent.append(True)
+        raise AssertionError("sent a pod operation to the new recipient")
+
+    monkeypatch.setattr(st.SshPodTransport, "run", remote)
+    monkeypatch.setattr(st.SshPodTransport, "forward", remote)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    if verb == "api":
+        call = sdk.pod_api(job.id, "p1", "GET", "/api/health")
+    elif verb == "open":
+        call = sdk.pod_open(job.id, "p1", request={"owner": True})
+    else:
+        call = sdk.pod(job.id, verb, "p1", checkout=str(world.host.home), commit="a" * 40)
+    with pytest.raises(hosts.AppHostRefused) as caught:
+        _run(call)
+    assert caught.value.code == key.RECIPIENT_CHANGED
+    assert not sent
+
+
+@pytest.mark.parametrize("operation", ["up", "open"])
+def test_detach_drains_an_admitted_pod_operation_before_cleanup(world, monkeypatch, operation):
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.apps import host_pods_sdk as pods
+    from kiro_crew.apps import pods_sdk
+    from kiro_crew.cloud import host_pod_bundle as bundle
+    from kiro_crew.cloud import host_pod_transport as tr
+    from kiro_crew.testing.wait import await_until
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}}))
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("github", b"", ""))
+    monkeypatch.setattr(key, "carry", lambda job: key.Carry(False, "", ""))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    history = []
+    close = pods.close_job_forwards
+
+    async def flow():
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(lane, verb, *args, **kwargs):
+            if verb in ("url", "start"):
+                entered.set()
+                await await_until(resume)
+                history.append(verb)
+            return {"port": 12345, "status": "up"}
+
+        async def drain(state, jid):
+            # Resume the admitted dispatch once teardown reaches the drain.
+            asyncio.get_running_loop().call_soon(resume.set)
+            await close(state, jid)
+            history.append("drained")
+
+        async def token(*args):
+            return "test-token"
+
+        async def owner(*args):
+            return ""
+
+        async def act():
+            if operation == "open":
+                await sdk.pod_open(job.id, "p1", request={"owner": True})
+            else:
+                await sdk.pod(job.id, "up", "p1", checkout=str(world.host.home), commit="b" * 40)
+
+        def send(lane, verb, *args, **kwargs):
+            history.append(verb)
+            return {"ok": True}
+
+        monkeypatch.setattr(pods, "_verb", dispatch)
+        monkeypatch.setattr(pods, "_take_token", token)
+        monkeypatch.setattr(pods_sdk, "host_owner_refusal", owner)
+        monkeypatch.setattr(tr, "open_forward", lambda *args: (object(), 12345))
+        monkeypatch.setattr(tr, "close_forward", lambda _: history.append("closed"))
+        monkeypatch.setattr(tr, "run_verb", send)
+        monkeypatch.setattr(pods, "close_job_forwards", drain)
+        task = asyncio.create_task(act())
+        try:
+            await await_until(entered)
+            _, info = await ha.detach(world.state, job)
+            assert info["pods_stopped"] == ["p1"]
+        finally:
+            resume.set()
+            await await_until(task)
+        try:
+            assert not pods._forwards(world.state)
+        finally:
+            await close(world.state, job.id)
+
+    _run(flow())
+    assert history.index("url" if operation == "open" else "start") < history.index("drained")
+    assert history.index("drained") < history.index("down")
+    if operation == "open":
+        assert history.index("closed") < history.index("drained")
+
+
+def test_alias_checked_again_before_the_bundle_forward(world, monkeypatch):
+    from kiro_crew.apps import host_pods_key as key
+    from kiro_crew.cloud import host_pod_bundle as bundle
+    from kiro_crew.platform.interfaces_pods import PodRunResult
+
+    job = _with_pod(world)
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True}, "resolved_port": 22}))
+    monkeypatch.setattr(key, "carry", lambda _: key.Carry(False, "", ""))
+    monkeypatch.setattr(bundle, "build", lambda *a, **k: bundle.Bundle("bundle", b"x", "a" * 64))
+    recipient = st.SshConfig("fakeuser", DEST, 22, True, False)
+    monkeypatch.setattr(st, "read_config", lambda *_: recipient)
+    sent = []
+
+    def start(*args, **kwargs):
+        nonlocal recipient
+        sent.append("start")
+        recipient = recipient._replace(port=2222)
+        return PodRunResult(0, 'KCHP-RESULT {"ok":true}\n', "")
+
+    def forward(*args, **kwargs):
+        sent.append("forward")
+        raise AssertionError("opened a bundle forward to the new recipient")
+
+    monkeypatch.setattr(st.SshPodTransport, "run", start)
+    monkeypatch.setattr(st.SshPodTransport, "forward", forward)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    with pytest.raises(hosts.AppHostRefused) as caught:
+        _run(sdk.pod(job.id, "up", "p1", checkout=str(world.host.home), commit="b" * 40))
+    assert caught.value.code == key.RECIPIENT_CHANGED
+    assert sent == ["start"]
 
 
 def test_clean_refuses_a_symlinked_pods_folder(world, tmp_path) -> None:

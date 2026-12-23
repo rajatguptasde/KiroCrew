@@ -550,6 +550,7 @@ def host_view(job: Any) -> dict[str, Any]:
 
     attached = is_attached(job)
     error, error_detail, error_source = _error_fields(job)
+    hidden = _owner_profile(job)
     return {
         "job_id": job.id,
         "provider_id": job.provider_id,
@@ -559,7 +560,7 @@ def host_view(job: Any) -> dict[str, Any]:
         "size_key": job.size_key,
         "label": job.label,
         "status": job.status,
-        "steps": [] if attached else [_step_view(s) for s in job.steps],
+        "steps": [] if attached else [_step_view(s, hidden) for s in job.steps],
         "tag": job.tag,
         "instance_id": job.instance_id,
         "signin_skipped": job.signin_skipped,
@@ -594,14 +595,14 @@ def host_view(job: Any) -> dict[str, Any]:
     }
 
 
-def _step_view(step: Any) -> dict[str, Any]:
+def _step_view(step: Any, hidden: str) -> dict[str, Any]:
     """One launch step as an app sees it; ``detail`` is the lane's current sub-phase while
     the step runs (``Closing the host's public ports``, ``Installing ...``), redacted."""
     return {
         "key": step.key,
         "label": step.label,
         "state": step.state,
-        "detail": _redacted(str(step.detail or "")),
+        "detail": _hide_name(_redacted(str(step.detail or "")), hidden),
     }
 
 

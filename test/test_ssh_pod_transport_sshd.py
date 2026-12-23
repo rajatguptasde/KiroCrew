@@ -130,8 +130,9 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     wrapper.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     # The product's own control socket under a short data home, so the path ssh binds
-    # (with the 17 characters it adds to a master's temporary name) fits.
+    # (with the 17 characters it adds to the shared connection's temporary name) fits.
     # In /tmp itself, not this run's short root: the socket path must stay short.
+    # nosemgrep: semgrep.kirocrew.test-shared-tmp-dir - a unique mkdtemp folder; the socket path must stay short
     short_home = tempfile.mkdtemp(prefix=SHORT_TMP_PREFIX, dir="/tmp")
     monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: Path(short_home))
     assert st.control_path() is not None
@@ -171,8 +172,8 @@ def test_a_script_runs_on_a_real_sshd_with_the_host_key_checked(server) -> None:
     assert done.stdout.strip() == f"sudo=no user={getpass.getuser()}"
 
 
-def test_a_data_home_too_long_for_a_master_socket_runs_unshared(server, monkeypatch) -> None:
-    """ssh binds a master at the path plus 17 characters, and macOS allows 104 bytes."""
+def test_a_data_home_too_long_for_a_shared_socket_runs_unshared(server, monkeypatch) -> None:
+    """ssh binds the shared connection at the path plus 17 characters; macOS allows 104 bytes."""
     import kiro_crew.config.paths as paths
 
     base = Path(paths.config_dir())

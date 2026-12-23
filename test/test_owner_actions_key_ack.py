@@ -148,6 +148,60 @@ async def test_an_acknowledged_check_is_refused_without_the_key_or_the_owner(
     assert _record(world, job_id)["key_acknowledged"] is False
 
 
+@pytest.mark.parametrize(
+    "changed", [{"hostname": "second.test"}, {"user": "other"}, {"port": 2222}]
+)
+@pytest.mark.asyncio
+async def test_an_acknowledgment_stays_with_the_original_ssh_recipient(
+    world, key_mode, monkeypatch, changed  # noqa: F811
+) -> None:
+    from kiro_crew.apps import hosts_attach as ha
+    from kiro_crew.cloud import pod_key_seam
+
+    def resolved(**changes):
+        fields = {"hostname": "first.test", "user": "dev", "port": 22, **changes}
+        monkeypatch.setenv("FAKE_SSH_G", "\n".join(f"{k} {v}" for k, v in fields.items()))
+
+    resolved()
+    status, body = await _attach(world, destination="desk", acknowledged=True, notice_id=KEY_ID)
+    assert status == 201 and body["key_acknowledged"]
+    job = await ha.update_facts(world.state, body["job_id"], {"key_delivered": True})
+    monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: True)
+    assert hpk.carry(job).send
+    resolved(**changed)
+    assert not hpk.carry(job).send
+    assert await hpk.remove_on(world.state, job)
+    assert _record(world, job.id)["key_remove_pending"]
+    status, _ = await _call(
+        world,
+        "owner",
+        "POST",
+        f"{routes.ATTACHED_PATH}/{job.id}/check",
+        {"app": APP, "acknowledged": True, "notice_id": KEY_ID},
+    )
+    assert status == 409
+    resolved()
+    assert not await hpk.pending_first(world.state, world.state.cloud_launch_store.get(job.id))
+    assert not _record(world, job.id)["key_remove_pending"]
+
+
+@pytest.mark.asyncio
+async def test_clean_detach_never_reports_the_original_key_gone_at_a_new_destination(
+    world, key_mode, monkeypatch  # noqa: F811
+) -> None:
+    from kiro_crew.apps import hosts_attach as ha
+
+    status, body = await _attach(world, acknowledged=True, notice_id=KEY_ID)
+    assert status == 201
+    job = await ha.update_facts(world.state, body["job_id"], {"key_delivered": True})
+    folder = world.host.home / "kirocrew-host-pods"
+    assert folder.is_dir()
+    monkeypatch.setenv("FAKE_SSH_G", "user fakeuser\nhostname replacement.test\nport 22")
+    _, info = await ha.detach(world.state, job, clean=True)
+    assert info["key_left"] and not info["cleaned"]
+    assert folder.is_dir() and hpk.RECIPIENT_NOTE in info["left_behind"]
+
+
 # ── the sentence by its id, in any language ──
 
 ZH = "那里的 pod 以 fakeuser 身份运行，可以读取和修改该用户的文件，并会收到 pod 的 Kiro API 密钥。"

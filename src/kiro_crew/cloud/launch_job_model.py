@@ -203,10 +203,9 @@ class LaunchJob:
     # failed) or was itself refused. Such a record is not live and is removed without
     # asking the lane (``hosts_sdk.is_gone``). Set by ``run_launch`` only.
     created_nothing: bool = False
-    # A new built-in EC2 job's fresh tag, not yet checked free by the engine's lookup
-    # (``on_tag_checked``): a restart before the check resumes nothing by that tag, since
-    # no create can have run and the name may be another launch's. False on a record
-    # written before the field existed, and on every other lane.
+    # The engine checks a fresh name before creating anything (``on_tag_checked``).
+    # Until then a restart resumes nothing by that name: it may be another launch's.
+    # False on an older record and on lanes without a name check.
     tag_unchecked: bool = False
     # When the lane confirmed the app's host is gone, as a Unix time; 0 while it stands.
     removed_at: float = 0.0

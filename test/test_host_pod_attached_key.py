@@ -90,6 +90,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     transport.job_files = hps.ATTACHED_JOB_FILES  # type: ignore[attr-defined]
     transport.close_shared = lambda: None  # type: ignore[attr-defined]
     monkeypatch.setattr(ae, "engine_for_job", lambda _job: FakeLaneEngine(transport))
+    monkeypatch.setattr(
+        st, "read_config", lambda *_: st.SshConfig("fakeuser", DEST, 22, True, False)
+    )
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     monkeypatch.setattr(hosts, "grant_refusal", lambda _app: "")
@@ -100,7 +103,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(pod_key_seam, "pod_key_to_send", _to_send)
     monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: bool(_to_send()))
-    monkeypatch.setattr(hpk, "pods_use_key", lambda: sign_in["mode"] == "api_key")
+    monkeypatch.setattr(
+        pod_key_seam, "_pod_sign_in", lambda: SimpleNamespace(saved_mode=lambda: sign_in["mode"])
+    )
     monkeypatch.setattr(hpk, "POLL_SECS", 0.2)  # flake-ok: the poll interval, not a deadline
     limits = SimpleNamespace(
         max_live_per_app=2, lifetime_hours=4, sizes=["light"], max_attached_per_app=2
@@ -126,7 +131,12 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 async def _attached(world: Any, *, acknowledged: bool) -> Any:
     job = await ha.create(
-        world.state, app=APP, destination=DEST, port=0, label="", facts={"user": "fakeuser"}
+        world.state,
+        app=APP,
+        destination=DEST,
+        port=0,
+        label="",
+        facts={"user": "fakeuser", "hostname": DEST, "resolved_port": 22},
     )
     facts = {
         "acknowledged": True,

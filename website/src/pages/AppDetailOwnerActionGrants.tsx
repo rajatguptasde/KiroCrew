@@ -2,7 +2,7 @@
  * The app detail page's "Allowed without asking" card: the owner's standing grants for this
  * app's owner actions, each with what it covers, when it ends and how many uses are left,
  * and a Revoke button. A grant is made only by the owner's press on its card in a chat,
- * so this card lists and ends them; it makes none. Shown only while the app holds one.
+ * so this card lists and ends them; it makes none. A successful empty list hides the card.
  *
  * Owner only: `GET /api/owner-actions/grants` and its revoke refuse any other caller.
  */
@@ -14,6 +14,8 @@ import { Btn, Card, CardTitle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { fmtDateNumeric, fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { useHeldReadError } from '../utils/queryReadFailed'
+import { errMessage } from '../utils/thunkError'
 
 function covered(grant: OwnerActionGrant): string {
   const scope = grant.scope ?? {}
@@ -40,7 +42,8 @@ export default function AppDetailOwnerActionGrants({ appName }: { appName: strin
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const rows = grants.data?.grants ?? []
-  if (rows.length === 0) return null
+  const read = useHeldReadError(grants)
+  if (!read.failed && rows.length === 0) return null
   const revoke = async (id: string) => {
     setBusy(id)
     setError('')
@@ -56,6 +59,9 @@ export default function AppDetailOwnerActionGrants({ appName }: { appName: strin
   return (
     <Card data-testid="owner-action-grants">
       <CardTitle>{i18nT('pages.appDetailPage.owner_grants_title')}</CardTitle>
+      {read.failed && <ErrorNotice variant="inline" askAgent
+        impact={rows.length ? 'partial' : 'blocking'}
+        message={errMessage(read.error) || i18nT('components.appHost.failed_to_load')} />}
       <ul className="flex flex-col gap-2 text-[13px]">
         {rows.map(g => (
           <li key={g.id} className="flex flex-wrap items-center gap-2">

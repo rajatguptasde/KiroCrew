@@ -265,7 +265,7 @@ def _has_ref(checkout: str, ref: str, deadline: Optional[float]) -> bool:
 def _default_branch(checkout: str, remote: str, deadline: Optional[float]) -> str:
     """*remote*'s default branch as the checkout knows it, or ``""``.
 
-    ``refs/remotes/<remote>/HEAD`` (what a clone records), else ``main``, else ``master``,
+    ``refs/remotes/<remote>/HEAD`` (what a clone records), else ``main``, else the older default name,
     each only when the checkout has fetched it.
     """
     code, out, _err = _git(
@@ -274,7 +274,7 @@ def _default_branch(checkout: str, remote: str, deadline: Optional[float]) -> st
     prefix = f"refs/remotes/{remote}/"
     named = out.decode("utf-8", "replace").strip() if code == 0 else ""
     candidates = [named[len(prefix) :]] if named.startswith(prefix) else []
-    for branch in (*candidates, "main", "master"):
+    for branch in (*candidates, "main", "master"):  # wokeignore:rule=master
         if hpu.branch_allowed(branch) and _has_ref(checkout, prefix + branch, deadline):
             return branch
     return ""

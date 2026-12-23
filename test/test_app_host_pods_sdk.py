@@ -22,7 +22,7 @@ import base64
 import gzip
 import hashlib
 import json
-import os
+import random
 import re
 import shlex
 import socket
@@ -139,10 +139,10 @@ class _Proc:
 
 
 @pytest.fixture(autouse=True)
-def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
-    monkeypatch.setattr(ssm, "_sleep", lambda _s: None)
+    _floor_monkeypatch.setattr(ssm, "_sleep", lambda _s: None)
 
 
 @pytest.fixture()
@@ -554,13 +554,46 @@ def test_the_pod_limit_per_host_holds(granted, rows, host, forwards, state, chec
     assert code == hp.POD_LIMIT_REACHED and host.parameters == []
 
 
-def test_a_failed_up_gives_its_slot_back(granted, rows, host, forwards, state, checkout) -> None:
+@pytest.mark.parametrize("reason, expected", [(hp.POD_BUSY, [POD]), (hosts.INVALID_ARGUMENT, [])])
+def test_a_refused_up_keeps_the_name_only_if_the_host_is_busy(
+    granted, rows, host, forwards, state, checkout, reason, expected
+) -> None:
     work, head = checkout
     job = _host_job(state)
-    host.answers["start"] = {"ok": False, "code": "pod_busy", "detail": "still running"}
-    code = _refused(_sdk(state).pod(job.id, "up", POD, checkout=str(work), commit=head))
-    assert code == hp.POD_BUSY and forwards["send"] == []
+    host.answers["start"] = {"ok": False, "code": reason}
+    sdk = _sdk(state)
+    assert _refused(sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)) == reason
+    assert forwards["send"] == []
+    assert state.cloud_launch_store.get(job.id).app_pods == expected
+    if expected:
+        assert _run(sdk.pod(job.id, "status", POD))["status"] == "up"
+
+
+def test_a_new_name_cannot_be_taken_over_while_its_start_may_roll_back(
+    granted, rows, host, forwards, state, checkout, monkeypatch
+) -> None:
+    work, head = checkout
+    job = _host_job(state)
+    sdk = _sdk(state)
+    verb = hp._verb
+
+    def up():
+        return sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)
+
+    async def overlap(lane, action, *args, row, **kwargs):
+        # Run the second up after the first reserved the name but before its start returns.
+        with monkeypatch.context() as m:
+            m.setattr(hp, "_verb", verb)
+            with pytest.raises(hosts.AppHostRefused) as busy:
+                await up()
+        assert busy.value.code == hp.POD_BUSY
+        raise hosts._refuse(row, hosts.INVALID_ARGUMENT)
+
+    with monkeypatch.context() as m:
+        m.setattr(hp, "_verb", overlap)
+        assert _refused(up()) == hosts.INVALID_ARGUMENT
     assert state.cloud_launch_store.get(job.id).app_pods == []
+    assert _run(up())["name"] == POD
 
 
 # ── reads ──
@@ -690,6 +723,79 @@ def test_down_and_host_removal_close_the_forward(
     assert state.app_host_pod_forwards == {}
 
 
+@pytest.mark.parametrize("same_pod", [False, True])
+def test_overlapping_opens_reserve_the_slot_and_pod_before_io(
+    granted, rows, host, forwards, state, monkeypatch, same_pod
+) -> None:
+    job = _host_job(state, pods=("one", "two", "three"))
+    other = _host_job(state, pods=("four", "five"))
+    sdk = _sdk(state)
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
+    verb = hp._verb
+
+    async def flow():
+        async def open_pod(jid, name):
+            return await sdk.pod_open(jid, name, request={"owner": True})
+
+        async def overlap(lane, action, *args, **kwargs):
+            if action == "url":
+                other_name = "four" if same_pod else "five"
+                with monkeypatch.context() as local:
+                    local.setattr(hp, "_verb", verb)
+                    with pytest.raises(hosts.AppHostRefused) as caught:
+                        await open_pod(other.id, other_name)
+                assert caught.value.code == (hp.POD_BUSY if same_pod else hp.FORWARD_LIMIT_REACHED)
+            return await verb(lane, action, *args, **kwargs)
+
+        try:
+            for name in job.app_pods:
+                await open_pod(job.id, name)
+            # A refusal must return both the fourth slot and its pod name.
+            with monkeypatch.context() as local:
+                local.setitem(host.answers, "url", {"ok": True, "status": "down"})
+                with pytest.raises(hosts.AppHostRefused) as down:
+                    await open_pod(other.id, "four")
+                assert down.value.code == hp.POD_NOT_UP
+            monkeypatch.setattr(hp, "_verb", overlap)
+            await open_pod(other.id, "four")
+            assert len(forwards["open"]) == len(hp._forwards(state)) == hp.MAX_FORWARDS_PER_APP
+        finally:
+            await hp.close_job_forwards(state, job.id)
+            await hp.close_job_forwards(state, other.id)
+
+    _run(flow())
+
+
+def test_an_expiry_queued_before_reopen_cannot_close_the_new_forward(
+    granted, rows, host, forwards, state, monkeypatch
+) -> None:
+    job = _host_job(state, pods=(POD,))
+    sdk = _sdk(state)
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
+
+    async def flow():
+        loop = asyncio.get_running_loop()
+        schedule = loop.call_later
+        expiries = []
+
+        def capture(delay, callback, *args, **kwargs):
+            if delay == hp.FORWARD_SECS:
+                expiries.append(callback)
+            return schedule(delay, callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_later", capture)
+        try:
+            for _ in range(2):
+                await sdk.pod_open(job.id, POD, request={"owner": True})
+            assert len(expiries) == 2
+            await expiries[0]()
+            assert (await sdk.pod_close(job.id, POD))["closed"]
+        finally:
+            await hp.close_job_forwards(state, job.id)
+
+    _run(flow())
+
+
 def test_the_forward_binds_loopback_only(monkeypatch) -> None:
     from kiro_crew.cloud.ec2_pod_transport import Ec2PodTransport
 
@@ -738,12 +844,12 @@ def _receiver(tmp_path: Path, monkeypatch, data: bytes) -> tuple[int, threading.
 
 
 def test_the_receiver_keeps_only_the_stream_it_was_started_for(tmp_path, monkeypatch) -> None:
-    data = os.urandom(200_000)
+    data = _RNG.randbytes(200_000)
     port, thread, out = _receiver(tmp_path, monkeypatch, data)
     with socket.create_connection(("127.0.0.1", port)) as probe:
         probe.close()  # a readiness probe: nothing sent, dropped
     with socket.create_connection(("127.0.0.1", port)) as wrong:
-        wrong.sendall(os.urandom(len(data)))
+        wrong.sendall(_RNG.randbytes(len(data)))
         wrong.settimeout(2)
         try:
             assert wrong.recv(3) != b"ok\n"
@@ -759,7 +865,7 @@ def test_the_receiver_keeps_only_the_stream_it_was_started_for(tmp_path, monkeyp
 
 
 def test_send_bundle_hands_the_bytes_to_the_receiver(tmp_path, monkeypatch) -> None:
-    data = os.urandom(50_000)
+    data = _RNG.randbytes(50_000)
     port, thread, out = _receiver(tmp_path, monkeypatch, data)
     closed: list[Any] = []
     monkeypatch.setattr(tr, "open_forward", lambda *a: (_Proc(port), port))
@@ -1153,8 +1259,10 @@ def test_an_already_running_answer_carries_status_port_and_health_whatever_the_h
 
 # ── the whole-pack note's command, as data ──
 
-_HEAD40 = hashlib.sha1(b"head").hexdigest()
-_BASE40 = hashlib.sha1(b"boundary").hexdigest()
+#: One seeded generator for the bytes the bundle tests send, so a red replays.
+_RNG = random.Random(20261222)
+_HEAD40 = hashlib.sha1(b"head").hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1  # noqa: E501  # fmt: skip
+_BASE40 = hashlib.sha1(b"boundary").hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1  # noqa: E501  # fmt: skip
 
 
 def _whole(checkout: str, *, fill: Any = None, note: str = "") -> Any:

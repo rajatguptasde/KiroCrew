@@ -158,6 +158,17 @@ def test_a_role_that_grants_more_is_named(change: dict, expected: str) -> None:
     assert any(expected in p for p in problems), problems
 
 
+def test_single_valued_iam_lists_match_without_accepting_nested_values() -> None:
+    case = _healthy()
+    trust = case["role"]["AssumeRolePolicyDocument"]["Statement"][0]
+    source = case["inline_document"]["Statement"][1]
+    for field, key in ((trust["Principal"], "Service"), (source, "Resource"), (source, "Action")):
+        field[key] = [field[key]]
+    assert iam_lightsail.node_role_problems(**case) == []
+    source["Action"] = [source["Action"]]
+    assert iam_lightsail.node_role_problems(**case)
+
+
 def test_a_widened_inline_policy_is_named() -> None:
     case = _healthy()
     doc = iam_lightsail.node_policy_document("000000000000")
@@ -197,3 +208,22 @@ def test_the_default_lane_still_prints_the_ec2_policy(capsys) -> None:
     args.lane = "aws_ec2"
     assert cli_cloud._cloud_iam_policy(args) == 0
     assert json.loads(capsys.readouterr().out) == iam.policy_document()
+
+
+@pytest.mark.parametrize("part", ["node-trust", "node-policy"])
+@pytest.mark.parametrize("override", [False, True])
+def test_node_documents_use_the_selected_launch_profile(part, override, monkeypatch) -> None:
+    cli_cloud.LaunchState.record(profile="saved", region="us-west-2", last_tag="")
+    seen = []
+
+    def identify(args, profile, region, **kw):
+        seen.append((profile, region))
+        return {"Account": "0" * 12}
+
+    monkeypatch.setattr(cli_cloud.aws, "checked_json", identify)
+    args = _args()
+    args.part = part
+    if override:
+        args.profile, args.region = "explicit", "us-east-1"
+    assert cli_cloud._cloud_iam_policy(args) == 0
+    assert seen == ([("explicit", "us-east-1")] if override else [("saved", "us-west-2")])

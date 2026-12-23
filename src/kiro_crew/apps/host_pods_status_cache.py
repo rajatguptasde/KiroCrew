@@ -10,7 +10,7 @@ What keeps a reused answer honest:
 
 * the table lives on the gateway's state, keyed ``(host, pod)``, never in a module global;
 * ``up``, ``restart`` and ``down`` drop the pod's entry before and after they run, so the
-  next ``status`` after a change reads the host;
+  next ``status`` after a change reads the host, even if an older read finishes later;
 * the time an answer may be kept is bounded by :data:`MAX_KEEP_SECS` whatever the lane
   says, and the table holds at most :data:`MAX_ENTRIES` answers (oldest dropped).
 
@@ -24,6 +24,7 @@ import copy
 import math
 import time
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 #: The gateway state attribute that holds the table.
 STATE_ATTR = "app_host_pod_status_cache"
@@ -44,6 +45,22 @@ def _table(state: Any) -> dict[tuple[str, str], tuple[float, dict[str, Any]]]:
         table = {}
         setattr(state, STATE_ATTR, table)
     return table
+
+
+class _Generation:
+    """Reads of one pod share this identity until invalidation or the last reader exits."""
+
+
+def _generations(state: Any) -> WeakValueDictionary[tuple[str, str], _Generation]:
+    generations = getattr(state, "app_host_pod_status_generations", None)
+    if generations is None:
+        generations = state.app_host_pod_status_generations = WeakValueDictionary()
+    return generations
+
+
+def generation(state: Any, job_id: str, name: str) -> _Generation:
+    """Capture the pod's generation before awaiting the transport."""
+    return _generations(state).setdefault((job_id, name), _Generation())
 
 
 def keep_secs(transport: Any, answer: dict[str, Any]) -> float:
@@ -78,9 +95,13 @@ def remember(
     name: str,
     answer: dict[str, Any],
     secs: float,
+    *,
+    observed: Optional[_Generation] = None,
 ) -> None:
-    """Keep *answer* for *secs* seconds; nothing when *secs* is ``0``."""
-    if secs <= 0:
+    """Keep a cacheable answer only if its read did not span an invalidation."""
+    if secs <= 0 or (
+        observed is not None and _generations(state).get((job_id, name)) is not observed
+    ):
         return
     table = _table(state)
     table[(job_id, name)] = (now() + secs, copy.deepcopy(answer))
@@ -91,9 +112,21 @@ def remember(
 
 def forget(state: Any, job_id: str, name: str = "") -> None:
     """Drop pod *name*'s kept answer on host *job_id*, or every pod's when *name* is ``""``."""
-    table = _table(state)
-    for key in [k for k in table if k[0] == job_id and (not name or k[1] == name)]:
-        table.pop(key, None)
+    for table in (_table(state), _generations(state)):
+        if name:
+            table.pop((job_id, name), None)
+        else:
+            for key in [k for k in table if k[0] == job_id]:
+                table.pop(key, None)
 
 
-__all__ = ["MAX_ENTRIES", "MAX_KEEP_SECS", "STATE_ATTR", "forget", "keep_secs", "read", "remember"]
+__all__ = [
+    "MAX_ENTRIES",
+    "MAX_KEEP_SECS",
+    "STATE_ATTR",
+    "forget",
+    "generation",
+    "keep_secs",
+    "read",
+    "remember",
+]

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,7 +33,7 @@ from lightsail_fake_aws import (
     wildcard,
 )
 
-from kiro_crew.cloud import iam_lightsail, lightsail_engine
+from kiro_crew.cloud import iam_lightsail, launch_job, lightsail_engine
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.launch_job_model import LaneState
 
@@ -68,6 +69,7 @@ def _engine(world: World, tmp_path, host: Host | None = None, *, ship: bool = Fa
         run=host or Host(world),
         sleep=world.sleep,
         clock=world.clock,
+        wall_clock=world.clock,
         resolve_ref=lambda: "v1.2.3",
         staging=lambda: _staging(tmp_path),
         ship_source=lambda: ship,
@@ -209,10 +211,11 @@ def test_after_a_denied_tag_the_instance_cannot_be_deleted_or_opened(world) -> N
 
 def test_every_call_of_a_launch_and_a_removal_passes_the_printed_policy(world, tmp_path) -> None:
     host = Host(world)
-    _launch(world, tmp_path, host, ship=True)
+    notes = _notes()
+    _launch(world, tmp_path, host, notes=notes, ship=True)
     engine = _engine(world, tmp_path, host)
     engine.register(instance_id=world.nodes[0]["InstanceId"], tag=TAG, profile="p", region=REGION)
-    assert engine.teardown(tag=TAG, profile="p", region=REGION) is True
+    assert engine.teardown(tag=TAG, profile="p", region=REGION, ec2_id=notes.get("ec2_id")) is True
     assert world.instances == {} and world.nodes == [] and world.activations == {}
 
 
@@ -248,7 +251,8 @@ def test_the_activation_code_reaches_no_argv(world, tmp_path) -> None:
     assert all(code not in " ".join(a) for a in world.argv)
     create = next(a for a in world.argv if a[:2] == ["lightsail", "create-instances"])
     assert create[create.index("--user-data") + 1].startswith("file://")
-    assert (tmp_path / "stage" / "user-data.sh").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (tmp_path / "stage" / "user-data.sh").stat().st_mode & 0o777 == 0o600
 
 
 def test_the_online_wait_sends_the_activation_filter_alone(world, tmp_path) -> None:
@@ -296,6 +300,36 @@ def test_the_ports_are_closed_the_second_lightsail_allows_it(world, tmp_path) ->
     assert "open for 12 s" in notes.get("note")
 
 
+@pytest.mark.parametrize("still_pending", [False, True])
+def test_port_window_and_deadline_survive_a_reboot(
+    world, tmp_path, monkeypatch, still_pending
+) -> None:
+    notes = _notes()
+    engine = _engine(world, tmp_path)
+
+    def interrupt(args, *rest, **kw):
+        if args[:2] == ["lightsail", "put-instance-public-ports"]:
+            raise Crash("reboot before port close")
+        return world(args, *rest, **kw)
+
+    engine._call = interrupt
+    with pytest.raises(Crash):
+        engine.provision(tag=TAG, size_key="light", profile="p", region=REGION, lane_state=notes)
+    elapsed = lightsail_engine.PORTS_SECS + 1
+    world.sleep(elapsed)
+    boot = world.now
+    resumed = _engine(world, tmp_path)
+    resumed._clock = lambda: world.now - boot
+    if still_pending:
+        monkeypatch.setattr("lightsail_fake_aws.PENDING_SECS", 10_000)
+        with pytest.raises(AWSError, match="phase_timed_out"):
+            resumed.resume_provision(tag=TAG, profile="p", region=REGION, lane_state=notes)
+        assert world.now == boot, "the old uptime cannot extend the port-close deadline"
+    else:
+        resumed.resume_provision(tag=TAG, profile="p", region=REGION, lane_state=notes)
+        assert notes.get("ports_open_secs") == elapsed
+
+
 def test_ports_that_cannot_be_closed_in_time_fail_the_launch(world, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("lightsail_fake_aws.PENDING_SECS", 10_000.0)
     with pytest.raises(AWSError, match="phase_timed_out: .*public ports"):
@@ -306,6 +340,21 @@ def test_ports_that_cannot_be_closed_in_time_fail_the_launch(world, tmp_path, mo
 
 
 # ── nothing created ──
+
+
+def test_the_launch_worker_preflights_and_provisions_an_app_host(world, tmp_path) -> None:
+    store = launch_job.LaunchJobStore(root=tmp_path / "jobs")
+    job = store.create(
+        provider_id="aws_lightsail",
+        profile="p",
+        region=REGION,
+        size_key="light",
+        launched_by="sample-app",
+        skip_signin=True,
+    )
+    result = launch_job.run_launch(job, store, _engine(world, tmp_path))
+    assert result.status == launch_job.DONE, result.error
+    assert result.instance_id == world.nodes[0]["InstanceId"]
 
 
 def test_an_owner_launch_is_refused_before_anything(world, tmp_path) -> None:
@@ -459,6 +508,24 @@ def test_a_restart_after_each_sub_phase_ends_done(world, tmp_path, point: str) -
     assert len(world.nodes) == 1
 
 
+def test_a_failed_proof_checkpoint_keeps_the_activation(world, tmp_path) -> None:
+    job = SimpleNamespace(lane_state={})
+    persisted = {}
+
+    def save():
+        if "node" in job.lane_state:
+            raise OSError("cannot save proof")
+        persisted.update(job.lane_state)
+
+    with pytest.raises(OSError, match="cannot save proof"):
+        _launch(world, tmp_path, notes=LaneState(job, save))
+    assert "node" not in persisted and persisted["activation_id"] in world.activations
+    notes = LaneState(SimpleNamespace(lane_state=persisted), lambda: None)
+    assert _engine(world, tmp_path).resume_provision(
+        tag=TAG, profile="p", region=REGION, lane_state=notes
+    ) == notes.get("node")
+
+
 def test_a_restart_after_the_activation_is_deleted_needs_the_written_node(world, tmp_path) -> None:
     engine, _host, notes = _restart_after(world, tmp_path, "activation deleted")
     assert notes.get("node"), "the proven node was written before the activation went"
@@ -532,6 +599,33 @@ def test_register_checks_the_host_and_joins_no_crew_list(world, tmp_path, monkey
         )
 
 
+def test_removing_a_stale_job_leaves_the_replacement_instance_untouched(world, tmp_path) -> None:
+    store = launch_job.LaunchJobStore(root=tmp_path / "jobs")
+    job = launch_job.run_launch(_app_job(store, TAG), store, _engine(world, tmp_path))
+    assert job.status == launch_job.DONE
+    saved = store.get(job.id)
+    original = world.instances[TAG]
+    assert saved.lane_state["ec2_id"] == original.ec2_id
+    replacement = world.add_instance(TAG, original.tags)
+    assert replacement.ec2_id != original.ec2_id
+
+    with pytest.raises(AWSError, match="now belongs to another instance"):
+        launch_job._teardown_job(_engine(world, tmp_path), saved)
+    assert world.instances[TAG] is replacement
+    assert "lightsail delete-instance" not in world.ops()
+
+
+def test_teardown_cannot_verify_the_recorded_id_without_a_support_code(world, tmp_path) -> None:
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    world.instances[TAG].ec2_id = ""
+    with pytest.raises(AWSError, match="Could not verify the identity"):
+        _engine(world, tmp_path).teardown(
+            tag=TAG, profile="p", region=REGION, ec2_id=notes.get("ec2_id")
+        )
+    assert "lightsail delete-instance" not in world.ops()
+
+
 def test_teardown_of_a_host_already_gone_is_confirmed(world, tmp_path) -> None:
     assert _engine(world, tmp_path).teardown(tag=TAG, profile="p", region=REGION) is True
 
@@ -577,5 +671,63 @@ def test_both_launched_lanes_run_a_pods_up_the_same_way(world, tmp_path, monkeyp
         ),
     )
     for transport in lanes:
-        transport.run(up, timeout_secs=60)
+        transport.run(
+            up, timeout_secs=60
+        )  # flake-ok: a value passed through to the fake, never waited on
     assert sent[0] == sent[1] == (up, "p", "r", "ec2-user")
+
+
+def _app_job(store, tag=""):
+    job = store.create(
+        provider_id="aws_lightsail",
+        profile="p",
+        region=REGION,
+        size_key="light",
+        launched_by="example",
+        skip_signin=True,
+    )
+    job.tag = tag
+    store.save(job)
+    return job
+
+
+def test_occupied_name_is_rejected_before_creating_an_activation(world, tmp_path) -> None:
+    previous = world.add_instance(TAG, {"kirocrew:managed": "true", "kirocrew:launch": TAG})
+    world.fail[("lightsail", "create-instances")] = AWSError("instance name already exists")
+    store = launch_job.LaunchJobStore(root=tmp_path / "jobs")
+    result = launch_job.run_launch(_app_job(store, TAG), store, _engine(world, tmp_path))
+    assert world.instances.get(TAG) is previous, "rollback removed the pre-existing instance"
+    assert "ssm create-activation" not in world.ops()
+    assert result.status == launch_job.FAILED and result.tag == "" and result.created_nothing
+
+
+def test_source_delete_refusal_survives_rollback_and_a_new_removal(
+    world, tmp_path, monkeypatch
+) -> None:
+    store = launch_job.LaunchJobStore()
+    job = _app_job(store)
+    engine = _engine(world, tmp_path, ship=True)
+    monkeypatch.setattr(engine, "_delete", lambda *a, **kw: {"removed": False, "error": "refused"})
+    result = launch_job.run_launch(job, store, engine)
+    assert result.status == launch_job.FAILED and not result.rolled_back
+    assert len(world.objects) == 1 and "source" in result.error.lower()
+    from kiro_crew.dashboard.cloud_launch_start import destroy_crew
+
+    key = next(iter(world.objects))
+    assert store.get(job.id).lane_state["source_key"] == key
+    state = SimpleNamespace(cloud_launch_engine=_engine(world, tmp_path))
+    removed = destroy_crew(state, store.list(), result.tag, "p", REGION, result.provider_id)
+    assert removed["ok"] and world.objects == {}
+
+
+def test_activation_delete_refusal_never_confirms_cleanup(world, tmp_path) -> None:
+    store = launch_job.LaunchJobStore()
+    world.fail[("ssm", "delete-activation")] = AWSError("refused")
+    result = launch_job.run_launch(_app_job(store), store, _engine(world, tmp_path))
+    assert result.status == launch_job.FAILED and not result.rolled_back
+    assert result.lane_state["activation_id"] in world.activations
+    with pytest.raises(AWSError, match="could not delete activation"):
+        _engine(world, tmp_path).teardown(tag=result.tag, profile="p", region=REGION)
+    del world.fail[("ssm", "delete-activation")]
+    assert _engine(world, tmp_path).teardown(tag=result.tag, profile="p", region=REGION)
+    assert world.activations == {}

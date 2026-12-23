@@ -321,7 +321,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         st,
         "read_config",
         lambda dest, port: SimpleNamespace(
-            user="u", hostname="h", host_key_checked=True, via_proxy=False
+            user="u", hostname="h", port=22, host_key_checked=True, via_proxy=False
         ),
     )
     monkeypatch.setattr(ha, "create", create)

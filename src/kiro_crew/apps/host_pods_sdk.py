@@ -103,7 +103,7 @@ POD_OPEN_UNSUPPORTED = "pod_open_unsupported"
 HOST_CANNOT_RUN_PODS = "host_cannot_run_pods"
 #: Refused: the app already has :data:`MAX_PODS_PER_HOST` pods on this host.
 POD_LIMIT_REACHED = "pod_limit_reached"
-#: Refused: an ``up`` of this pod is still running on the host.
+#: Refused: an ``up`` of this pod is still running, or its forward is already opening.
 POD_BUSY = "pod_busy"
 #: Refused: the pod is not running, so there is nothing to open.
 POD_NOT_UP = "pod_not_up"
@@ -265,6 +265,14 @@ def _own_pod(job: Any, name: str, row: hs._Row) -> None:
 # ── the job's pod list ──
 
 
+def _pending_names(state: Any) -> set[tuple[str, str]]:
+    """New names whose first up may still roll back its reservation."""
+    names = getattr(state, "app_host_pod_pending_names", None)
+    if names is None:
+        names = state.app_host_pod_pending_names = set()
+    return names
+
+
 async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
     """Record *name* on the job under the launch lock; return whether it was new."""
     hc = hs._hc()
@@ -276,12 +284,16 @@ async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
         if fresh.removed_at or fresh.removal_requested_at:
             # A removal that started after the caller's ready check.
             raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
+        pending = _pending_names(state)
+        if (job_id, name) in pending:
+            raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
         if name in fresh.app_pods:
             return False
         if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
             raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
         fresh.app_pods = [*fresh.app_pods, name]
         await asyncio.to_thread(store.save, fresh)
+        pending.add((job_id, name))
         return True
 
 
@@ -299,22 +311,50 @@ async def _release(state: Any, job_id: str, name: str) -> None:
 # ── calls to the host ──
 
 
+class _RecipientChanged(Exception):
+    """The next SSH call would address an account other than the one the owner attached."""
+
+
+class _AttachedTransport:
+    """Check the saved recipient at each dispatch, including forwards opened after a build."""
+
+    def __init__(self, job: Any, transport: Any) -> None:
+        from kiro_crew.cloud import host_pod_scripts
+
+        self.job = job
+        self.transport = transport
+        self.job_files = getattr(transport, "job_files", host_pod_scripts.JOB_FILES)
+
+    def _recipient(self) -> Any:
+        if not hpk.recipient_matches(self.job):
+            raise _RecipientChanged
+        return self.transport
+
+    def run(self, script: str, *, timeout_secs: float) -> Any:
+        return self._recipient().run(script, timeout_secs=timeout_secs)
+
+    def forward(self, remote_port: int, *, local_port: int, ready_secs: float) -> Any:
+        return self._recipient().forward(remote_port, local_port=local_port, ready_secs=ready_secs)
+
+
 async def _transport(state: Any, job: Any, row: hs._Row) -> Any:
     """The ``PodTransport`` *job*'s lane hands out for its host; refuse a lane without one."""
 
     def make() -> Any:
         from kiro_crew.cloud import attach_engine
 
-        if attach_engine.is_attached(job):
+        attached = attach_engine.is_attached(job)
+        if attached:
             engine: Any = attach_engine.engine_for_job(job)
         else:
             engine = hs._hc()._engine(state, job.provider_id)
         factory = getattr(engine, "pod_transport", None)
         if not callable(factory):
             return None
-        return factory(
+        lane = factory(
             instance_id=job.instance_id, tag=job.tag, profile=job.profile, region=job.region
         )
+        return _AttachedTransport(job, lane) if attached and lane is not None else lane
 
     try:
         transport = await asyncio.to_thread(make)
@@ -325,10 +365,14 @@ async def _transport(state: Any, job: Any, row: hs._Row) -> Any:
     return transport
 
 
-def _lane_failed(row: hs._Row, exc: BaseException) -> hs.AppHostFailed:
+def _lane_failed(row: hs._Row, exc: BaseException) -> hs.AppHostFailed | hs.AppHostRefused:
     """A call into the lane that failed: core's timeout by its code, else the type name."""
     from kiro_crew.cloud import host_pod_transport as tr
 
+    if isinstance(exc, _RecipientChanged):
+        return hs._refuse(
+            row, hpk.RECIPIENT_CHANGED, "Restore the attached SSH user, host and port."
+        )
     if isinstance(exc, tr.TransportTimedOut):
         row.outcome, row.error = "failure", tr.TRANSPORT_TIMED_OUT
         return hs.AppHostFailed(f"{tr.TRANSPORT_TIMED_OUT}: {hs._redacted(str(exc))}")
@@ -367,13 +411,21 @@ def _prepared(row: hs._Row, job_id: Any, name: Any) -> tuple[str, str]:
     return jid, pod
 
 
+def _attached_calls(state: Any) -> dict[asyncio.Task[Any], str]:
+    """Admitted SDK calls; detach waits for this host's calls before its first cleanup."""
+    calls = getattr(state, "app_host_pod_attached_calls", None)
+    if calls is None:
+        calls = state.app_host_pod_attached_calls = {}
+    return calls
+
+
 async def _host(
-    sdk: "AppHostsSDK", row: hs._Row, jid: str, *, up: bool = False
+    sdk: "AppHostsSDK", row: hs._Row, jid: str, *, boots: bool = False
 ) -> tuple[Any, Any, Any, Any]:
     """The grant, the gateway state, the app's own ready host, its transport and its parts.
 
     On an attached host a pending removal of the pods' key runs first
-    (``host_pods_key.pending_first``); an *up* is refused while it fails.
+    (``host_pods_key.pending_first``); a verb that boots a pod is refused while it fails.
     """
     from kiro_crew.cloud.attach_engine import is_attached
 
@@ -383,31 +435,46 @@ async def _host(
     parts = await asyncio.to_thread(lane_pod_parts, job.provider_id)
     _ready(job, row, parts)
     if is_attached(job):
+        # Register before reading the removal mark again. A detach either sees this
+        # task or has already shut admission. _run_call gives each call its own task.
+        task = asyncio.current_task()
+        assert task is not None
+        calls = _attached_calls(state)
+        calls[task] = jid
+        task.add_done_callback(calls.pop)
+        store = await hs._hc()._astore(state)
+        job = await asyncio.to_thread(store.get, jid)
+        if job is None or job.launched_by != sdk.app_name:
+            raise hs._refuse(row, hs.UNKNOWN_HOST)
+        _ready(job, row, parts)
         error = await hpk.pending_first(state, job)
-        if error and up:
+        if error and boots:
             raise hs._refuse(
                 row,
                 hpk.KEY_REMOVE_FAILED,
                 f"The pods' key could not be removed from this host ({error}); nothing was "
                 "started. Check the host, then try again.",
             )
-        if not error:
-            job = await sdk._own_job(state, jid, row)
     return state, job, await _transport(state, job, row), parts
 
 
 async def _run_call(sdk: "AppHostsSDK", row: hs._Row, body: Callable[[], Awaitable[_T]]) -> _T:
     """Run *body*, recording its outcome on *row*, and write the row."""
-    try:
-        result = await body()
-        row.outcome = "allowed"
-        return result
-    except (hs.AppHostRefused, hs.AppHostFailed):
-        raise
-    except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
-        raise hs._failed(row, exc) from None
-    finally:
-        await sdk._finish(row)
+    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
+    async def audited() -> _T:
+        try:
+            result = await body()
+            row.outcome = "allowed"
+            return result
+        except (hs.AppHostRefused, hs.AppHostFailed):
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
+            raise hs._failed(row, exc) from None
+        finally:
+            await sdk._finish(row)
+
+    return await run_to_completion(audited())
 
 
 # ── pod ──
@@ -437,7 +504,7 @@ async def pod(
             if not isinstance(fetch_bases, bool):
                 raise hs._refuse(row, hs.INVALID_ARGUMENT, "fetch_bases is True or False")
             row.resources = _resources(jid, pod_name, f"commit={sha[:12]}")
-            state, job, lane, parts = await _host(sdk, row, jid, up=True)
+            state, job, lane, parts = await _host(sdk, row, jid, boots=True)
             _preflight_refusal(job, row)
             status_cache.forget(state, jid, pod_name)
             try:
@@ -447,14 +514,15 @@ async def pod(
             finally:
                 status_cache.forget(state, jid, pod_name)
         count = _lines(lines, row) if verb == "logs" else 0
-        state, job, lane, _parts = await _host(sdk, row, jid)
+        state, job, lane, _parts = await _host(sdk, row, jid, boots=verb == "restart")
         _own_pod(job, pod_name, row)
         if verb == "status":
             answer = status_cache.read(state, jid, pod_name)
             if answer is None:
+                generation = status_cache.generation(state, jid, pod_name)
                 answer = await _verb(lane, "status", pod_name, row=row)
                 keep = status_cache.keep_secs(lane, answer)
-                status_cache.remember(state, jid, pod_name, answer, keep)
+                status_cache.remember(state, jid, pod_name, answer, keep, observed=generation)
             view = _status_view(jid, pod_name, answer)
             from kiro_crew.cloud.attach_engine import is_attached
 
@@ -602,9 +670,9 @@ async def _up(
     attached = is_attached(job)
     carry = await asyncio.to_thread(hpk.carry, job) if attached else None
     timings: dict[str, float] = {}
-    added = await _reserve(state, job.id, name, row)
     tips = [c for c in job.app_pod_tips if _COMMIT_RE.match(c)]
     skip: set[str] = set()
+    added = await _reserve(state, job.id, name, row)
     try:
         port = random.SystemRandom().randint(*tr.RECEIVER_PORTS)
         for attempt in range(1, _MAX_UP_TRIES + 1):
@@ -686,10 +754,13 @@ async def _up(
             await _remember_sent(state, job.id, commit)
         elif held and bundle.mode == "bundle":
             await _remember_sent(state, job.id, commit)
-    except BaseException:
-        if added:
+    except BaseException as exc:
+        if added and not (isinstance(exc, hs.AppHostRefused) and exc.code == POD_BUSY):
             await _release(state, job.id, name)
         raise
+    finally:
+        if added:
+            _pending_names(state).discard((job.id, name))
     mode = "present" if held else bundle.mode
     sent = 0 if held else len(bundle.data)
     fill = hb.checked_fill(bundle.fill) if bundle.mode == "bundle" else None
@@ -838,9 +909,15 @@ def _forwards(state: Any) -> dict[tuple[str, str, str], _Forward]:
     return table
 
 
-async def close_forward(state: Any, app: str, job_id: str, name: str) -> bool:
+async def close_forward(
+    state: Any, app: str, job_id: str, name: str, *, expected: Optional[_Forward] = None
+) -> bool:
     """Close the forward of *app*'s pod *name* on host *job_id*; return whether one was open."""
-    entry = _forwards(state).pop((app, job_id, name), None)
+    key = (app, job_id, name)
+    table = _forwards(state)
+    if expected is not None and table.get(key) is not expected:
+        return False
+    entry = table.pop(key, None)
     if entry is None:
         return False
     if entry.timer is not None:
@@ -851,7 +928,10 @@ async def close_forward(state: Any, app: str, job_id: str, name: str) -> bool:
 
 
 async def close_job_forwards(state: Any, job_id: str) -> None:
-    """Close every forward to host *job_id*, whoever opened it (a removal calls it)."""
+    """Drain admitted calls to the attachment, then close all forwards to *job_id*."""
+    active = [task for task, jid in _attached_calls(state).items() if jid == job_id]
+    if active:
+        await asyncio.wait(active)
     for app, jid, name in [key for key in _forwards(state) if key[1] == job_id]:
         await close_forward(state, app, jid, name)
 
@@ -859,7 +939,6 @@ async def close_job_forwards(state: Any, job_id: str) -> None:
 async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) -> dict[str, Any]:
     """Open pod *name* for the machine owner's own *request*: ``{"url", "local_port", "expires_at"}``."""
     from kiro_crew.apps import pods_sdk
-    from kiro_crew.cloud import host_pod_transport as tr
     from kiro_crew.platform.interfaces_pods import POD_FORWARD
 
     row = hs._Row("hosts.pod.open", "job=<invalid>")
@@ -874,40 +953,56 @@ async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) 
         code = await pods_sdk.host_owner_refusal(request, f"{app}.host_pod_open")
         if code:
             raise hs._refuse(row, code)
-        table = _forwards(state)
-        held = [k for k in table if k[0] == app and k != (app, jid, pod_name)]
+        key = (app, jid, pod_name)
+        pending = getattr(state, "app_host_pod_opening", None)
+        if pending is None:
+            pending = state.app_host_pod_opening = set()
+        if key in pending:
+            raise hs._refuse(row, POD_BUSY, "an open of this pod is still running")
+        held = {k for k in _forwards(state).keys() | pending if k[0] == app and k != key}
         if len(held) >= MAX_FORWARDS_PER_APP:
             raise hs._refuse(row, FORWARD_LIMIT_REACHED, f"at most {MAX_FORWARDS_PER_APP} open")
-        where = await _verb(lane, "url", pod_name, row=row)
-        port = where.get("port")
-        if where.get("status") != "up" or not isinstance(port, int) or not 0 < port < 65536:
-            raise hs._refuse(row, POD_NOT_UP)
-        await close_forward(state, app, jid, pod_name)
+        pending.add(key)
         try:
-            forward, local_port = await asyncio.to_thread(tr.open_forward, lane, port)
-        except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the open
-            raise _lane_failed(row, exc) from None
-        try:
-            token = await _take_token(lane, pod_name, row)
-        except BaseException:
-            await asyncio.to_thread(_kill, forward)
-            raise
-        entry = _Forward(forward, local_port, time.time() + FORWARD_SECS)
-        table[(app, jid, pod_name)] = entry
-        atexit.register(entry.at_exit)
-        loop = asyncio.get_running_loop()
-        entry.timer = loop.call_later(
-            FORWARD_SECS,
-            lambda: loop.create_task(close_forward(state, app, jid, pod_name)),
-        )
-        row.resources = _resources(jid, pod_name, f"local_port={local_port}")
-        return {
-            "url": f"http://{tr.LOOPBACK}:{local_port}/?token={token}",
-            "local_port": local_port,
-            "expires_at": entry.expires_at,
-        }
+            return await _open(state, key, lane, row)
+        finally:
+            pending.remove(key)
 
     return await _run_call(sdk, row, call)
+
+
+async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) -> dict[str, Any]:
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    app, jid, pod_name = key
+    where = await _verb(lane, "url", pod_name, row=row)
+    port = where.get("port")
+    if where.get("status") != "up" or not isinstance(port, int) or not 0 < port < 65536:
+        raise hs._refuse(row, POD_NOT_UP)
+    await close_forward(state, app, jid, pod_name)
+    try:
+        forward, local_port = await asyncio.to_thread(tr.open_forward, lane, port)
+    except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the open
+        raise _lane_failed(row, exc) from None
+    try:
+        token = await _take_token(lane, pod_name, row)
+    except BaseException:
+        await asyncio.to_thread(_kill, forward)
+        raise
+    entry = _Forward(forward, local_port, time.time() + FORWARD_SECS)
+    _forwards(state)[key] = entry
+    atexit.register(entry.at_exit)
+    loop = asyncio.get_running_loop()
+    entry.timer = loop.call_later(
+        FORWARD_SECS,
+        lambda: loop.create_task(close_forward(state, *key, expected=entry)),
+    )
+    row.resources = _resources(jid, pod_name, f"local_port={local_port}")
+    return {
+        "url": f"http://{tr.LOOPBACK}:{local_port}/?token={token}",
+        "local_port": local_port,
+        "expires_at": entry.expires_at,
+    }
 
 
 async def _take_token(lane: Any, name: str, row: hs._Row) -> str:

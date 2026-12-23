@@ -119,6 +119,21 @@ def test_a_preflight_failure_is_proof_too(granted, rows, limits, state) -> None:
     assert job.created_nothing is True and not hosts.is_live(job, APP)
 
 
+def test_failed_preflight_hides_the_owner_profile_in_step_detail(
+    granted, rows, limits, state  # noqa: F811
+) -> None:
+    class _MissingProfile(_Engine):
+        def preflight(self, profile: str, region: str) -> None:
+            raise aws.AWSError(f"The config profile ({profile}) could not be found")
+
+    state.cloud_launch_engine = _MissingProfile()
+    host = _run(_launch(state, profile=""))
+    view = _run(_sdk(state).status(host["job_id"]))
+    step = next(s for s in view["steps"] if s["key"] == lj.STEP_PREFLIGHT)
+    assert step["state"] == lj.STEP_FAILED
+    assert step["detail"] == view["error"] == "The config profile (<profile>) could not be found"
+
+
 def test_an_accepted_create_that_failed_later_is_no_proof_and_keeps_counting(
     granted, rows, limits, state  # noqa: F811
 ) -> None:

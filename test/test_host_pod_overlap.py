@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -70,6 +71,15 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 # ── 1. two jobs fetching at once ──
+
+
+def _time_with_sleep(sleep):
+    """The host job's own ``time`` binding with *sleep* replaced; the stdlib module stays."""
+    import time as stdlib_time
+
+    names = {n: getattr(stdlib_time, n) for n in dir(stdlib_time) if not n.startswith("__")}
+    names["sleep"] = sleep
+    return SimpleNamespace(**names)
 
 
 def test_two_jobs_fetching_at_once_each_read_the_commit_they_fetched(world, monkeypatch) -> None:
@@ -152,7 +162,7 @@ def test_a_base_another_job_is_fetching_is_waited_for_then_found(world, monkeypa
     _other_fetching(head, monkeypatch, alive=True)
     git = shutil.which("git") or "git"
     monkeypatch.setattr(
-        job_mod.time, "sleep", lambda _s: job_mod.keep(git, str(world["repo"]), head)
+        job_mod, "time", _time_with_sleep(lambda _s: job_mod.keep(git, str(world["repo"]), head))
     )
     assert job_mod.claimed_missing(head, "mine", wait=FALLBACK_TIMEOUT_SECS) == ([], [])
 

@@ -158,6 +158,7 @@ def test_a_pod_goes_up_reads_opens_and_goes_down_on_a_second_lane(world, tmp_pat
 
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     assert opened["url"].endswith("token=" + FAKE_POD_TOKEN)
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - the 127.0.0.1 link pod_open returned
     with urllib.request.urlopen(opened["url"], timeout=default_timeout()) as page:
         assert page.status == 200
     assert _run(sdk.pod_close(jid, POD)) == {"closed": True}
@@ -392,8 +393,16 @@ def test_an_attached_hosts_pod_never_takes_the_machines_own_sign_in(
     job = state.cloud_launch_store.get(state.job_id)
     job.provider_id, job.instance_id = ae.ATTACH_PROVISIONER_ID, ""
     job.profile = "box.example.test"
-    job.attach = {"preflight": {"ok": True, "driver": "installed", "missing": []}}
+    job.attach = {
+        "preflight": {"ok": True, "driver": "installed", "missing": []},
+        "user": "u",
+        "hostname": "box.example.test",
+        "resolved_port": 22,
+    }
     state.cloud_launch_store.save(job)
+    # The owner's ssh configuration still names the attached account.
+    seen = SimpleNamespace(user="u", hostname="box.example.test", port=22)
+    monkeypatch.setattr("kiro_crew.cloud.ssh_pod_transport.read_config", lambda *_a: seen)
     sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
     jid = state.job_id
 

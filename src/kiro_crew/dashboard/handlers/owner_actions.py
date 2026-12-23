@@ -142,6 +142,7 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
         wait = 0
     wait = min(float(wait), await asyncio.to_thread(approval_wait_limit))
     requests.ensure_carriers()
+    # nosemgrep: python.django.security.injection.ssrf.ssrf-injection-requests.ssrf-injection-requests - `requests` is owner_actions.requests, no outbound HTTP
     answer = await requests.handle(
         request.app["state"],
         app=app,

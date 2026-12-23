@@ -171,7 +171,9 @@ def get_instance(
             return None
         raise
     instance = data.get("instance") if isinstance(data, dict) else None
-    return instance if isinstance(instance, dict) else None
+    if not isinstance(instance, dict):
+        raise AWSError("Lightsail did not return the requested instance or a not-found error")
+    return instance
 
 
 def instance_state(name: str, *, profile: str, region: str, call: Optional[Call] = None) -> str:

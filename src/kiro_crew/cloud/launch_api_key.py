@@ -126,6 +126,7 @@ class ApiKeySignin:
                 **extra,
             )
         except Exception as exc:  # noqa: BLE001 - never the exception's text: see the module
+            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure - logs the job id and the error class only
             logger.info("Kiro API key hand-over for %s failed (%s)", job.id, type(exc).__name__)
             return
         self.signed_in = bool(getattr(result, "ok", False))

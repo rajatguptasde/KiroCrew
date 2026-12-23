@@ -313,7 +313,13 @@ class World:
 
     def add_instance(self, name: str, tags: Optional[dict] = None) -> Instance:
         """An instance made outside the lane (by hand, in the account)."""
-        inst = Instance(name, dict(tags or {}), self.now, arn_id=self._new_arn_id())
+        inst = Instance(
+            name,
+            dict(tags or {}),
+            self.now,
+            ec2_id=self._new_id("i-00000"),
+            arn_id=self._new_arn_id(),
+        )
         self.instances[name] = inst
         return inst
 

@@ -517,3 +517,19 @@ def test_an_action_that_restarts_nothing_keeps_nothing(kept, monkeypatch) -> Non
     monkeypatch.setattr(executor, "perform", perform)
     _run(flow.run_now(SimpleNamespace(), _owner_req("pod_sign_in.remove_key"), "card"))
     assert not kept.exists()
+
+
+class _UnboundTurn(SimpleNamespace):
+    """A running turn before its first permission request, as ``turn_locals`` reads it."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_no_auto_approve":
+            raise UnboundLocalError(name)
+        raise AttributeError(name)
+
+
+def test_an_owner_action_before_the_turns_first_permission_request_is_answered() -> None:
+    trust = _State(False)
+    turn = _UnboundTurn(_card_origin=False, _directive_channel_origin=False)
+    trust.slots["s1"] = _slot(**_TRUST, _running_turn=turn)
+    assert modes.chat_mode(trust, OWNER) == modes.MODE_TRUST

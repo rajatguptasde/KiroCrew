@@ -6,7 +6,7 @@ argv as one JSON line in ``FAKE_SSH_LOG`` and behaves by its options:
 * ``-G``: prints ``FAKE_SSH_G`` (a plain default when unset) and exits 0;
 * ``-O <cmd>``: exits ``FAKE_SSH_O_EXIT`` (0);
 * ``FAKE_SSH_FAIL`` set: prints it on stderr and exits 255, and so does
-  ``FAKE_SSH_FAIL_SHARED`` when the call carries ``ControlMaster=auto``;
+  ``FAKE_SSH_FAIL_SHARED`` when the call asks to start a shared connection;
 * ``-L 127.0.0.1:L:127.0.0.1:R``: relays each connection to ``L`` to ``R`` until killed;
 * otherwise runs the remote command with the local ``sh``, stdin passed through, in
   ``FAKE_SSH_HOME`` when that is set (the "host").
@@ -62,7 +62,7 @@ if mode:
 if os.environ.get("FAKE_SSH_FAIL"):
     sys.stderr.write(os.environ["FAKE_SSH_FAIL"])
     sys.exit(255)
-if os.environ.get("FAKE_SSH_FAIL_SHARED") and "ControlMaster=auto" in opts:
+if os.environ.get("FAKE_SSH_FAIL_SHARED") and "ControlMaster=auto" in opts:  # wokeignore:rule=master
     sys.stderr.write(os.environ["FAKE_SSH_FAIL_SHARED"])
     sys.exit(255)
 if forward:

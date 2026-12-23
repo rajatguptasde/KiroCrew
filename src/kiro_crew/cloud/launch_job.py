@@ -1000,7 +1000,7 @@ def _rollback_cancelled_stack(
     # is kept as a prefix rather than overwritten.
     prior = f"{job.error} " if job.error else ""
     try:
-        confirmed = engine.teardown(tag=job.tag, profile=job.profile, region=job.region)
+        confirmed = _teardown_job(engine, job)
     except Exception as exc:  # noqa: BLE001 - reported on the job, never propagated
         step.state = STEP_FAILED
         job.error = (
@@ -1028,6 +1028,15 @@ def _rollback_cancelled_stack(
         "running and billing."
     )
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
+
+
+def _teardown_job(engine: "LaunchEngine", job: "LaunchJob") -> bool:
+    extra = {
+        key: job.lane_state[key]
+        for key in ("source_key", "ec2_id")
+        if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
+    }
+    return engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **extra)
 
 
 def _engine_resource_exists(engine: "LaunchEngine", job: "LaunchJob") -> bool:
@@ -1071,7 +1080,7 @@ def _rollback_failed_provision(
     base = job.error or "Setup failed."
     existed = _engine_resource_exists(engine, job)
     try:
-        confirmed = engine.teardown(tag=job.tag, profile=job.profile, region=job.region)
+        confirmed = _teardown_job(engine, job)
     except Exception as exc:  # noqa: BLE001 - reported on the job, never propagated
         job.error = (
             f"{base} The {_resource_noun(job)} {job.tag} could not be removed automatically "
@@ -1183,6 +1192,8 @@ def run_launch(
         store.save(job)
         return s
 
+    if checks_tag and job.step(STEP_PROVISION).state == STEP_PENDING:
+        job.tag_unchecked = True
     job.status = RUNNING
     if not job.tag:
         job.tag = _new_tag()
@@ -1203,7 +1214,12 @@ def run_launch(
         if job.step(STEP_PREFLIGHT).state != STEP_DONE:
             s = _activate(STEP_PREFLIGHT)
             _check_signin_target_supported(engine, job)
-            engine.preflight(job.profile, job.region)
+            who = (
+                {"launched_by": job.launched_by}
+                if _accepts_keyword(engine.preflight, "launched_by")
+                else {}
+            )
+            engine.preflight(job.profile, job.region, **who)
             s.state = STEP_DONE
             store.save(job)
 
@@ -1233,7 +1249,7 @@ def run_launch(
                 extra["cancelled"] = cancel.is_set
             if checks_tag:
                 extra["on_tag_checked"] = lambda: _note_tag_checked(job, store)
-            notes = LaneState(job, functools.partial(store.save, job))
+            notes = LaneState(job, functools.partial(store.save, job, durable=True))
             if _accepts_keyword(engine.provision, "lane_state"):
                 extra["lane_state"] = notes
             try:

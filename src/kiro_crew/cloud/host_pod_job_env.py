@@ -52,6 +52,11 @@ NODE_MAJOR = 20
 
 #: Set by the attach lane's transport: the pod writes nothing outside the host pods folder.
 CONFINE_ENV = "KCHP_CONFINE"
+SUDO_ENV = "KCHP_SUDO"
+ATTACH_CONTROLS = {CONFINE_ENV: "1", SUDO_ENV: "no"}
+#: A non-default registry, so drivers pin it into both systemd units and launchd plists
+#: even when a service manager starts the pod with a different HOME from the CLI's.
+POD_ENV_PARTS = ("crew", "pods")
 #: The pod CLI's unit prefix on such a host, so its unit files are ours alone.
 POD_UNIT_PREFIX = "kchp-pod"
 #: The sign-ins a pod there must not inherit from the job's environment.
@@ -242,6 +247,15 @@ def path_value(folder: str = "") -> str:
     return os.pathsep.join(ordered)
 
 
+def unit_controls() -> list:
+    """Only the attachment controls, not the login's environment, enter a transient job."""
+    return ["--setenv=%s=%s" % (k, os.environ[k]) for k in ATTACH_CONTROLS if k in os.environ]
+
+
+def pod_env_dir(folder: str) -> str:
+    return os.path.join(folder, *POD_ENV_PARTS)
+
+
 def confined(env: dict, folder: str, runner: str) -> dict:
     """*env* for a pod verb: unchanged, or on an attached host, every place inside *folder*.
 
@@ -266,6 +280,7 @@ def confined(env: dict, folder: str, runner: str) -> dict:
     for path in places.values():
         os.makedirs(path, exist_ok=True)
     out.update(places)
+    out["KIROCREW_POD_ENV_DIR"] = pod_env_dir(folder)
     out["KIROCREW_POD_UNIT_PREFIX"] = POD_UNIT_PREFIX
     return out
 

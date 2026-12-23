@@ -181,11 +181,10 @@ class GrantStore:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             raw = []
-        except (OSError, ValueError):
-            logger.warning("owner action grants unreadable; none apply")
-            raw = []
+        if not isinstance(raw, list):
+            raise ValueError("expected a list of owner action grants")
         kept: list[dict[str, Any]] = []
-        for rec in raw if isinstance(raw, list) else []:
+        for rec in raw:
             if isinstance(rec, dict) and hmac.compare_digest(
                 str(rec.get("mac") or ""), self._mac(rec)
             ):
@@ -195,15 +194,15 @@ class GrantStore:
         self._grants = kept
         return kept
 
-    def _save(self) -> None:
+    def _save(self, grants: list[dict[str, Any]]) -> None:
         from kiro_crew.atomic_write import atomic_write
 
-        grants = self._load()
         atomic_write(
             self._path,
             json.dumps(grants, sort_keys=True, indent=1),
             restrict_to_owner=True,
         )
+        self._grants = grants
 
     def live(self, now: Optional[float] = None) -> list[dict[str, Any]]:
         """The grants not expired and not used up."""
@@ -218,7 +217,7 @@ class GrantStore:
         """Make one grant. Blocking (writes the store)."""
         grants = self._load()
         now = time.time()
-        grants[:] = [g for g in grants if g.get("expires_at", 0) > now][-(MAX_GRANTS - 1) :]
+        keep = [g for g in grants if g.get("expires_at", 0) > now][-(MAX_GRANTS - 1) :]
         rec: dict[str, Any] = {
             "id": "g_" + secrets.token_hex(6),
             "app": app,
@@ -229,8 +228,7 @@ class GrantStore:
             "expires_at": now + days * _DAY,
         }
         rec["mac"] = self._mac(rec)
-        grants.append(rec)
-        self._save()
+        self._save([*keep, rec])
         return {k: v for k, v in rec.items() if k != "mac"}
 
     def revoke(self, *, grant_id: str = "", app: str = "", kind: str = "") -> int:
@@ -246,21 +244,23 @@ class GrantStore:
         ]
         gone = len(grants) - len(keep)
         if gone:
-            grants[:] = keep
-            self._save()
+            self._save(keep)
         return gone
 
     def use(self, grant_id: str) -> bool:
         """Spend one use of *grant_id*; ``False`` when it is gone or used up. Blocking."""
-        for g in self._load():
+        grants = self._load()
+        for index, g in enumerate(grants):
             if g.get("id") == grant_id:
                 left = g.get("uses_left")
                 if left == 0:
                     return False
                 if isinstance(left, int):
-                    g["uses_left"] = left - 1
-                    g["mac"] = self._mac(g)
-                    self._save()
+                    updated = {**g, "uses_left": left - 1}
+                    updated["mac"] = self._mac(updated)
+                    keep = grants.copy()
+                    keep[index] = updated
+                    self._save(keep)
                 return True
         return False
 

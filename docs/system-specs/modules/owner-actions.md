@@ -185,7 +185,8 @@ only when it is still the sentence that applies and the machine owner answered i
 as it answers every approval; it is refused `pod_key_not_used` while pods do not use the
 key, and `owner_must_read` for a standing grant or a question-free read. An answer that is
 not the machine owner's (see "Shared Crew teammates") runs the check, records nothing and
-says `owner_must_read`. A plain check never sets it.
+says `owner_must_read`. A plain check never sets it. An acknowledged check refuses
+`pod_key_recipient_changed` if the SSH destination no longer resolves to the original account.
 A `pod_sign_in.set_mode` or `remove_key` that leaves no key to send takes the key off the
 attached hosts once saved and names them in `attached_hosts` (`cloud.md`, **Sign-in**).
 
@@ -254,7 +255,9 @@ above already apply to it. `slot_is_owners` is unchanged.
 - A secret never reaches the request, the card's parameters, a channel, an answer, the
   audit log or a log line.
 - The grants and kept-notes files are MACed under vault subkeys; a record the gateway did
-  not write is dropped.
+  not write is dropped. Grant creation, revocation and use-count changes take effect only
+  after the write succeeds. Only a missing grants file starts empty. A failed read leaves
+  the store untouched, and the app detail page reports the error instead of hiding the card.
 - No mode answers an attach no grant covers, a forget, a secret or a grant's creation.
 
 ## Tests

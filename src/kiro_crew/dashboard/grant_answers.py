@@ -165,6 +165,18 @@ def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
     return mode
 
 
+def _person_only(turn: Any) -> bool:
+    """The turn's ``_no_auto_approve`` mark, ``False`` before its first permission request.
+
+    An owner action can be asked from a tool call before the turn ever raised a permission
+    request, when the running turn has not bound the mark yet (``turn_locals`` raises).
+    """
+    try:
+        return bool(getattr(turn, "_no_auto_approve", False))
+    except UnboundLocalError:
+        return False
+
+
 def override_answered_by(
     state: Any, slot: Any, turn: Any, key: str, event: Any, *, stop: str = deny_scope.STOP_YOLO
 ) -> str:
@@ -178,7 +190,7 @@ def override_answered_by(
     call is also one only a person may approve (``_no_auto_approve``): one card then
     asks for both. A missing *stop* reads as YOLO, so no mode answers.
     """
-    if not key or not takes_answers(slot, turn) or getattr(turn, "_no_auto_approve", False):
+    if not key or not takes_answers(slot, turn) or _person_only(turn):
         return ""
     mode = deny_rule_mode(state, slot, turn)
     if not deny_scope.applies_in(stop, mode):

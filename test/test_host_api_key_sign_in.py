@@ -56,23 +56,23 @@ INSTANCE = "i-0abc123456789def0"
 
 
 @pytest.fixture(autouse=True, name="_home")
-def home_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def home_fixture(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     """A data home of its own, no inherited key, an installable engine, a POSIX host."""
     from kiro_crew.agent_sdk import kas_bundle
 
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
-    monkeypatch.delenv("KIRO_API_KEY", raising=False)
-    monkeypatch.delenv("_KIROCREW_LAUNCH_CRED_KEYS", raising=False)
-    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_kw: None)
-    monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
-    monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
-    monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 28))
-    monkeypatch.delenv("KIROCREW_KAS_VERSION", raising=False)
-    monkeypatch.setattr(agents, "_config_lock", asyncio.Lock())
-    monkeypatch.setattr(hc.sys, "platform", "linux")
-    monkeypatch.setattr(aws, "_in_agent_session", lambda: False)
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _floor_monkeypatch.delenv("KIRO_API_KEY", raising=False)
+    _floor_monkeypatch.delenv("_KIROCREW_LAUNCH_CRED_KEYS", raising=False)
+    _floor_monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_kw: None)
+    _floor_monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+    _floor_monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 28))
+    _floor_monkeypatch.delenv("KIROCREW_KAS_VERSION", raising=False)
+    _floor_monkeypatch.setattr(agents, "_config_lock", asyncio.Lock())
+    _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
+    _floor_monkeypatch.setattr(aws, "_in_agent_session", lambda: False)
     return home
 
 

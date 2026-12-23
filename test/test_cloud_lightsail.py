@@ -21,6 +21,7 @@ from kiro_crew.cloud import (
     sizes,
 )
 from kiro_crew.cloud.aws import AWSError
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ACTIVATION_ID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 ACTIVATION_CODE = "Zk9vQmFyQmF6UXV4MTIzNDU2Nzg5MA=="
@@ -92,6 +93,11 @@ def test_a_missing_instance_reads_none_and_a_missing_delete_reads_false() -> Non
     other = AWSError("denied", stderr="An error occurred (AccessDeniedException) when ...")
     with pytest.raises(AWSError):
         lightsail.get_instance("kc-abc", profile="", region="", call=_Calls(error=other))
+
+
+def test_an_empty_get_instance_response_does_not_prove_absence() -> None:
+    with pytest.raises(AWSError):
+        lightsail.get_instance("kc-abc", profile="", region="", call=_Calls([{}]))
 
 
 def test_delete_drops_add_ons_too() -> None:
@@ -270,7 +276,7 @@ def test_the_user_data_carries_three_values_and_nothing_of_this_machine(monkeypa
     assert ACTIVATION_ID in text and ACTIVATION_CODE in text and "us-east-1" in text
     assert text.count(ACTIVATION_CODE) == 1
     assert "kiro-key-value-that-must-not-travel" not in text
-    assert os.path.expanduser("~") not in text.replace("/home/ec2-user", "")
+    assert os.path.expanduser("~") not in text.replace(f"/home/{lightsail.RUN_AS}", "")
     for word in ("KIRO_API_KEY", "POD_KIRO_API_KEY", "token", "AWS_SECRET", "aws_access_key"):
         assert word not in text
     assert len(text.encode("utf-8")) <= lightsail_userdata.MAX_BYTES
@@ -333,7 +339,7 @@ def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> 
         for real, here in (
             (lightsail_install.STATE_DIR, str(root / "state")),
             (lightsail_install.LOG_FILE, str(root / "log" / "install.log")),
-            ("/home/ec2-user", str(root / "home" / "ec2-user")),
+            (f"/home/{lightsail.RUN_AS}", str(root / "home" / lightsail.RUN_AS)),
             ("/tmp/kcinstall.sh", str(tmp_path / "kcinstall.sh")),
         ):
             text = text.replace(real, here)
@@ -350,7 +356,7 @@ def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> 
             text=True,
             encoding="utf-8",
             env=env,
-            timeout=60,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return lightsail_install.parse_state(done.stdout)
 

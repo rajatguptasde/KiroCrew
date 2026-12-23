@@ -25,7 +25,7 @@ on it. The owner reads, for each host, that a pod there receives the key before 
 and the key never outlasts the attachment or the owner's choice of sign-in mode.
 
 ## Evidence
-Placeholder: the maintainer restates this decision on the pull request that adds this
-entry, and this line then links that comment. Implementation: `apps/host_pods_key.py`,
+The maintainer's statement on the pull request that adds this entry:
+https://github.com/kirodotdev/KiroCrew/pull/57516#issuecomment-7984311632. An AI agent posted it from the maintainer's account on the maintainer's instruction; the maintainer did not type it. Implementation: `apps/host_pods_key.py`,
 `cloud/host_pod_job_key.py`, `cloud/host_pod_key.py`, `cloud/api_key_seal.py`
 (`pod_pack`), `owner_actions/kinds_hosts.py`.

@@ -70,7 +70,10 @@ def test_an_upstream_with_a_credential_an_option_or_another_transport_is_refused
         hps.script("start", "x", "a" * 40, "github", "0", "0", "-", url, "-", "main")
 
 
-@pytest.mark.parametrize("branch", ["main", "master", "release/2.1", "dev_x"])
+OLDER_DEFAULT = "master"  # wokeignore:rule=master
+
+
+@pytest.mark.parametrize("branch", ["main", OLDER_DEFAULT, "release/2.1", "dev_x"])
 def test_a_default_branch_name_is_allowed(branch) -> None:
     assert hpu.branch_allowed(branch) and job_mod.BRANCH_RE.match(branch)
 
@@ -175,11 +178,11 @@ def test_the_tracked_remote_comes_before_origin_and_its_head_names_the_branch(re
     assert up.ref == "refs/remotes/team/trunk"
 
 
-def test_origin_comes_before_the_others_and_master_is_a_default(repo) -> None:
+def test_origin_comes_before_the_others_and_the_older_default_counts(repo) -> None:
     _remote(repo, "aaa", "https://git.example.test/team/aaa.git")
-    _remote(repo, "origin", "deploy@git.example.test:team/fork.git", "master")
+    _remote(repo, "origin", "deploy@git.example.test:team/fork.git", OLDER_DEFAULT)
     assert hb.upstream(str(repo)).remote == "origin"
-    assert hb.upstream(str(repo)).branch == "master"
+    assert hb.upstream(str(repo)).branch == OLDER_DEFAULT
 
 
 def test_a_remote_whose_url_is_not_allowed_is_skipped_and_named_without_its_url(repo) -> None:

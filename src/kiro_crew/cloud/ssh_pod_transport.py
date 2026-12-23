@@ -46,7 +46,7 @@ CONNECT_TIMEOUT_SECS = 60
 #: Seconds a shared connection stays up after its last use.
 CONTROL_PERSIST_SECS = 60
 #: A control socket path must stay under this many bytes: 104 (``sun_path`` on macOS, 108
-#: on Linux) less the 17 characters ssh adds to a master's temporary name while it binds.
+#: on Linux) less the 17 characters ssh adds to the shared connection's temporary name while it binds.
 MAX_CONTROL_PATH = 87
 #: The length ssh's ``%C`` expands to (a hash of the connection).
 _CONTROL_HASH_CHARS = 40
@@ -173,7 +173,7 @@ def control_path() -> Optional[str]:
         return None
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        os.chmod(folder, 0o700)
+        os.chmod(folder, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
     except OSError:
         return None
     return str(folder / "%C")

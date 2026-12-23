@@ -159,6 +159,8 @@ def test_a_pid_that_is_not_the_jobs_process_reads_dead(detached) -> None:
 def test_down_stops_and_forgets_a_detached_job(detached, monkeypatch) -> None:
     _launch_receiver(job_mod.JOB_MAX_SECS)
     monkeypatch.setattr(job_mod, "kirocrew", lambda: "/bin/true")
+    # What ``kirocrew pod down --json`` prints when nothing runs under the name.
+    monkeypatch.setattr(job_mod, "must", lambda *a, **k: '{"outcome": "reclaimed"}\n')
     job_mod.down(POD)
     assert not job_mod.unit_active(POD)
     assert not Path(job_mod.pod_dir(POD)).exists()

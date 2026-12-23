@@ -85,6 +85,20 @@ def test_a_put_is_on_disk_and_the_resumed_launch_reads_it(tmp_path) -> None:
     assert detail == "mi-0aaaaaaaaaaaaaaaa\nPorts were open for 13 s."
 
 
+def test_a_lane_checkpoint_syncs_the_file_and_its_directory(tmp_path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    job = store.create(profile="p", region="us-east-1", size_key="light")
+    syncs = []
+    write = lj.atomic_write
+    monkeypatch.setattr(
+        lj, "atomic_write", lambda *a, **kw: syncs.append(kw["fsync"]) or write(*a, **kw)
+    )
+    monkeypatch.setattr(lj, "fsync_dir", lambda directory: syncs.append(directory))
+    with pytest.raises(_Died):
+        lj.run_launch(job, store, _Lane(die=True))
+    assert syncs[-2:] == [True, store.root]
+
+
 def test_the_record_keeps_plain_values_only(tmp_path) -> None:
     state = LaneState(SimpleNamespace(lane_state={}), lambda: None)
     with pytest.raises(TypeError):

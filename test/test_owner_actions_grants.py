@@ -122,6 +122,55 @@ def test_the_store_keeps_grants_and_drops_one_it_did_not_write(state, tmp_path) 
     assert fresh.live() == []
 
 
+@pytest.mark.parametrize("operation", ["add", "revoke", "use"])
+def test_failed_write_keeps_committed_grants(state, tmp_path, monkeypatch, operation) -> None:
+    store = state.owner_action_grants
+    made = store.add(APP, "host.attach", {"destination": "*.lab"}, 30, 1)
+    before = store.live()
+
+    def fail_write(*args, **kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", fail_write)
+    with pytest.raises(OSError, match="write failed"):
+        if operation == "add":
+            store.add(APP, "host.detach", {"destination": "*.lab"}, 30, None)
+        elif operation == "revoke":
+            store.revoke(grant_id=made["id"])
+        else:
+            store.use(made["id"])
+    fresh = grants.GrantStore(tmp_path / grants.STORE_NAME, key_source=lambda: KEY)
+    assert store.live() == fresh.live() == before
+
+
+def test_unreadable_store_refuses_changes_and_retries_the_read(state, tmp_path, monkeypatch):
+    made = state.owner_action_grants.add(APP, "host.attach", {"destination": "*.lab"}, 30, 1)
+    path = tmp_path / grants.STORE_NAME
+    before = path.read_bytes()
+    store = grants.GrantStore(path, key_source=lambda: KEY)
+
+    def fail_read(*args, **kwargs):
+        raise OSError("read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "read_text", fail_read)
+        with pytest.raises(OSError, match="read failed"):
+            store.live()
+        with pytest.raises(OSError, match="read failed"):
+            store.add(APP, "host.detach", {"destination": "*.lab"}, 30, None)
+    assert path.read_bytes() == before
+    assert [g["id"] for g in store.live()] == [made["id"]]
+
+
+@pytest.mark.parametrize("contents", ["[", "{}"])
+def test_invalid_store_is_not_replaced(state, tmp_path, contents) -> None:
+    path = tmp_path / grants.STORE_NAME
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(ValueError):
+        state.owner_action_grants.add(APP, "host.attach", {"destination": "*.lab"}, 30, 1)
+    assert path.read_text(encoding="utf-8") == contents
+
+
 def test_a_grant_runs_out_of_uses_and_time(state) -> None:
     store = state.owner_action_grants
     once = store.add(APP, "host.attach", {"destination": "*.lab"}, 30, 1)

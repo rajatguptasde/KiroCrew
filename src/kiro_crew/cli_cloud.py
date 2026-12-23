@@ -631,8 +631,7 @@ def _lightsail_iam_document(args: argparse.Namespace) -> int:
         try:
             ident = aws.checked_json(
                 ["sts", "get-caller-identity"],
-                getattr(args, "profile", "") or "",
-                getattr(args, "region", "") or "",
+                *_resolve(args),
                 action="sts:GetCallerIdentity",
             )
         except AWSError as exc:
