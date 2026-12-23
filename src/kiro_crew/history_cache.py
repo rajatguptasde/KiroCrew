@@ -251,6 +251,22 @@ class _LRUCache(Generic[_V]):
                 old, _ = self._data.popitem(last=False)
                 self._forget(old)
 
+    def widen(self, maxsize: int) -> int:
+        """Raise the entry bound to at least *maxsize*; returns the bound to put back."""
+        with self._lock:
+            bound = self._maxsize
+            if bound > 0:
+                self._maxsize = max(bound, maxsize)
+            return bound
+
+    def rebound(self, maxsize: int) -> None:
+        """Set the entry bound to *maxsize*, dropping the least recently used past it."""
+        with self._lock:
+            self._maxsize = maxsize
+            while maxsize > 0 and len(self._data) > maxsize:
+                old, _ = self._data.popitem(last=False)
+                self._forget(old)
+
     def pop(self, key: str, default: _V | None = None) -> _V | None:
         with self._lock:
             self._forget(key)

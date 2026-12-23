@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
+        recent_candidates,
         redact_display_content,
         slot_closed_since,
         slot_transcript_key,
@@ -1003,7 +1004,7 @@ async def restore_recent_sessions_async(
     ``restoring_open_slots`` so an interleaved flush cannot snapshot a partial
     slot set (this path adds slots to the same sidebar).
 
-    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions()``
+    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions_indexed()``
     (which globs + stats + reads the first line of EVERY session file), the
     agent→model map, the config load, and each candidate's metadata + chained
     transcript walk. Only :func:`_apply_recent_session` stays on the loop,
@@ -1025,10 +1026,24 @@ async def restore_recent_sessions_async(
     try:
         conv_log = state.conversation_log
         cutoff = time.time() - (window_minutes * 60) if window_minutes > 0 else None
-        sessions = await asyncio.to_thread(conv_log.list_sessions)
+        # Builds the listing index, so the channel pass and the first Older Sessions
+        # request after this restore read no transcript for their rows.
+        sessions = await asyncio.to_thread(conv_log.list_sessions_indexed)
         kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
         _restore_cfg = await asyncio.to_thread(_load_restore_cfg)
         looped = await asyncio.to_thread(_loop_slot_keys)
+        # One thread hop judges every saved chat, so an archive of thousands costs no
+        # hop each. Each one kept is judged again on the read that builds it, so a
+        # chat closed since then is still dropped.
+        unbuilt = [
+            s
+            for s in sessions
+            if (name := _recent_session_slot_name(s.get("key", ""))) is not None
+            and name not in state._slots
+        ]
+        sessions = await asyncio.to_thread(
+            recent_candidates, conv_log, unbuilt, folders_only=folders_only, cutoff=cutoff
+        )
         for s in sessions:
             key = s.get("key", "")
             slot_name = _recent_session_slot_name(key)
