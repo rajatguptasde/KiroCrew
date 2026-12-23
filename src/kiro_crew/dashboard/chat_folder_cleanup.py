@@ -82,6 +82,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.mate_folders import is_mate_home, mate_home_subtree_ids
 from kiro_crew.dashboard.mate_subfolder_delete import is_person_browser
+from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.executors import discovery_executor
@@ -362,10 +363,11 @@ def _closed_bot_homes(folders: list[dict[str, Any]], open_: bool, root: str = ""
 
 
 def _live_folder_ids(state: DashboardState) -> set[str]:
-    """Folder ids a live session is filed in right now."""
+    """Folder ids a live session is filed in right now, one held out of ``_slots`` included."""
+    held = [slot for _name, slot in slots_with_a_close_in_flight(state)]
     return {
         str(getattr(slot, "folder_id", "") or "")
-        for slot in getattr(state, "_slots", {}).values()
+        for slot in [*getattr(state, "_slots", {}).values(), *held]
         if getattr(slot, "folder_id", "")
     }
 

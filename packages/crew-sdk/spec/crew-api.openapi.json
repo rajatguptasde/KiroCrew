@@ -2312,6 +2312,10 @@
               "background": {
                 "type": "boolean"
               },
+              "chat_create": {
+                "description": "Whether POST /v1/crew/chats, for the machine owner, is served (amendment, 2026-12-23, proposed).",
+                "type": "boolean"
+              },
               "client_tools": {
                 "type": "boolean"
               },
@@ -2369,6 +2373,34 @@
           "api_version",
           "features"
         ],
+        "type": "object"
+      },
+      "ChatCreateRequest": {
+        "additionalProperties": false,
+        "description": "The chat to create. Every field may be left out. Amendment, 2026-12-23, proposed.",
+        "properties": {
+          "agent": {
+            "description": "The agent or Bot that runs the chat, an id GET /v1/models lists to the owner, answered as the row's model. Without it the default agent runs it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "folder": {
+            "description": "The id of a folder of the owner's own chat list, which must exist. A folder of an app or a Bot is refused. Without it the chat is in no folder. No route of this API lists folders yet.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "model": {
+            "description": "The language model of the chat's turns, spelled as the dashboard's model menu names it, or auto. Not an agent, unlike model elsewhere in this API. Without it the default model applies.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": {
+            "description": "The chat's title, which no later title replaces by itself. Not only white space. Rows show it redacted and cut to 80 characters. Without it the chat is titled from its first messages.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ChatInstance": {
@@ -3414,6 +3446,7 @@
           "invalid_request",
           "unsupported_parameter",
           "unsupported_tool_type",
+          "model_rejected",
           "invalid_scope",
           "invalid_token",
           "token_revoked",
@@ -3429,6 +3462,8 @@
           "use_responses_api",
           "not_found",
           "model_not_found",
+          "agent_not_found",
+          "folder_not_found",
           "method_not_supported",
           "response_in_progress",
           "chat_busy",
@@ -7441,7 +7476,7 @@
     }
   },
   "info": {
-    "description": "The 92 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 93 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -11399,6 +11434,198 @@
         "x-crew-phase": "1b",
         "x-crew-scope": "chats:list",
         "x-crew-spec-operation-id": "get_v1_crew_chats",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "post": {
+        "description": "Amendment, 2026-12-23, proposed: Creates a chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one with a chosen model and agent. For the machine owner only; no scope reaches it yet. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, the owner's settings for a new chat apply, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. (2) The body takes title, model, agent and folder, all optional; any other field is 400 invalid_request, so a request cannot pick the chat's key or its working directory: the directory is the folder's linked project, else the owner's default. A body over 64 KiB is 413 payload_too_large, a number we chose. (3) The choices are checked before anything is made. An agent GET /v1/models does not list to the owner is 404 agent_not_found. A folder that does not exist, or is an app's or a Bot's, is 404 folder_not_found. A model the harness does not serve is 400 model_rejected, and a model that names an agent is 400 invalid_request. A model cannot be checked while the harness's model list is not known yet, or on a harness that takes any name: the chat is then created, and its first turn reports the wrong model. (4) After any refusal there is no chat. The 201 comes only once the chat is saved, so it is there after a restart. When it cannot be saved the answer is 503 instance_unavailable and there is no chat; a create while the gateway is still opening the saved chats after a start is answered so too. A client that disconnects does not stop the create. (5) A retry with the same Idempotency-Key within 24 hours never makes a second chat. Unlike amendment (9) of that header, this holds when no first answer was kept because the gateway stopped: the retry is then 201 with the row of the chat the first request made. When that chat is no longer open, or the gateway stopped before it was saved, the retry is 404 idempotency_result_gone: look at the chat list, then create with a new key. While the gateway is still opening the saved chats after a start, the retry can be 503 instance_unavailable: send it again. A request without a key is not covered, and neither is a key older than 24 hours: each makes another chat.",
+        "operationId": "createChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "agent": "kirocrew",
+                "title": "Plan the week"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ChatCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSummary"
+                }
+              }
+            },
+            "description": "The chat was created. The answer is its row in GET /v1/crew/chats.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "the body takes title, model, agent and folder only",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "the body takes title, model, agent and folder only",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  },
+                  "model_rejected": {
+                    "summary": "The harness does not serve this model.",
+                    "value": {
+                      "error": {
+                        "code": "model_rejected",
+                        "message": "The harness does not serve this model.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, or model_rejected when the harness does not serve the model. The dashboard's own refusal of a create keeps its code. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "agent_not_found": {
+                    "summary": "no agent or Bot has that name",
+                    "value": {
+                      "error": {
+                        "code": "agent_not_found",
+                        "message": "no agent or Bot has that name",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "folder_not_found": {
+                    "summary": "no folder of yours has that id",
+                    "value": {
+                      "error": {
+                        "code": "folder_not_found",
+                        "message": "no folder of yours has that id",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: agent_not_found, folder_not_found, not_found when the chat was closed before the answer, idempotency_result_gone when the chat of this key is no longer open or its create was cut off.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the create. Nothing was created by this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Create a chat in the owner's dashboard",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

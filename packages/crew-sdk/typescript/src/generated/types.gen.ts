@@ -322,6 +322,10 @@ export type Capabilities = {
     features: {
         approvals?: boolean;
         background?: boolean;
+        /**
+         * Whether POST /v1/crew/chats, for the machine owner, is served (amendment, 2026-12-23, proposed).
+         */
+        chat_create?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -348,6 +352,28 @@ export type Capabilities = {
      * This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach.
      */
     retention_days?: number;
+};
+
+/**
+ * The chat to create. Every field may be left out. Amendment, 2026-12-23, proposed.
+ */
+export type ChatCreateRequest = {
+    /**
+     * The agent or Bot that runs the chat, an id GET /v1/models lists to the owner, answered as the row's model. Without it the default agent runs it.
+     */
+    agent?: string;
+    /**
+     * The id of a folder of the owner's own chat list, which must exist. A folder of an app or a Bot is refused. Without it the chat is in no folder. No route of this API lists folders yet.
+     */
+    folder?: string;
+    /**
+     * The language model of the chat's turns, spelled as the dashboard's model menu names it, or auto. Not an agent, unlike model elsewhere in this API. Without it the default model applies.
+     */
+    model?: string;
+    /**
+     * The chat's title, which no later title replaces by itself. Not only white space. Rows show it redacted and cut to 80 characters. Without it the chat is titled from its first messages.
+     */
+    title?: string;
 };
 
 export type ChatInstance = {
@@ -4833,6 +4859,81 @@ export type ListChatsResponses = {
 };
 
 export type ListChatsResponse = ListChatsResponses[keyof ListChatsResponses];
+
+export type CreateChatData = {
+    body: ChatCreateRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/chats';
+};
+
+export type CreateChatErrors = {
+    /**
+     * 400: invalid_request, or model_rejected when the harness does not serve the model. The dashboard's own refusal of a create keeps its code. Nothing was created.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: agent_not_found, folder_not_found, not_found when the chat was closed before the answer, idempotency_result_gone when the chat of this key is no longer open or its create was cut off.
+     */
+    404: Error;
+    /**
+     * idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the create. Nothing was created by this request.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateChatError = CreateChatErrors[keyof CreateChatErrors];
+
+export type CreateChatResponses = {
+    /**
+     * The chat was created. The answer is its row in GET /v1/crew/chats.
+     */
+    201: ChatSummary;
+};
+
+export type CreateChatResponse = CreateChatResponses[keyof CreateChatResponses];
 
 export type ListChatItemsData = {
     body?: never;

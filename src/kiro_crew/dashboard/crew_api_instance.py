@@ -62,10 +62,11 @@ FEATURES: Final = (
     "instance_events",
     "webhooks",
     "file_uploads",
+    "chat_create",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset({"background", "file_uploads"})
+SERVED_FEATURES: Final[frozenset[str]] = frozenset({"background", "chat_create", "file_uploads"})
 
 
 def _agent() -> dict[str, Any]:

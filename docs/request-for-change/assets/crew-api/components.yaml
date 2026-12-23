@@ -105,6 +105,7 @@ components:
       - invalid_request
       - unsupported_parameter
       - unsupported_tool_type
+      - model_rejected
       - invalid_scope
       - invalid_token
       - token_revoked
@@ -120,6 +121,8 @@ components:
       - use_responses_api
       - not_found
       - model_not_found
+      - agent_not_found
+      - folder_not_found
       - method_not_supported
       - response_in_progress
       - chat_busy
@@ -1025,6 +1028,10 @@ components:
             file_uploads:
               type: boolean
               description: Whether POST /v1/files can be used (phase 2).
+            chat_create:
+              type: boolean
+              description: Whether POST /v1/crew/chats, for the machine owner, is served (amendment, 2026-12-23,
+                proposed).
         agents:
           type: object
           additionalProperties:
@@ -1782,6 +1789,32 @@ components:
           - agent
           - null
           description: Who wrote the newest message of the chat's conversation; null before either did.
+    ChatCreateRequest:
+      type: object
+      additionalProperties: false
+      description: The chat to create. Every field may be left out. Amendment, 2026-12-23, proposed.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The chat's title, which no later title replaces by itself. Not only white space. Rows show it
+            redacted and cut to 80 characters. Without it the chat is titled from its first messages.
+        model:
+          type: string
+          minLength: 1
+          description: The language model of the chat's turns, spelled as the dashboard's model menu names it, or auto.
+            Not an agent, unlike model elsewhere in this API. Without it the default model applies.
+        agent:
+          type: string
+          minLength: 1
+          description: The agent or Bot that runs the chat, an id GET /v1/models lists to the owner, answered as the
+            row's model. Without it the default agent runs it.
+        folder:
+          type: string
+          minLength: 1
+          description: The id of a folder of the owner's own chat list, which must exist. A folder of an app or a Bot
+            is refused. Without it the chat is in no folder. No route of this API lists folders yet.
     ChatInstance:
       type: object
       required:

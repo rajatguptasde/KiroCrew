@@ -72,6 +72,77 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
 
+## POST /v1/crew/chats
+
+Create a chat in the owner's dashboard.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, proposed: Creates a chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one with a chosen model and agent. For the machine owner only; no scope reaches it yet. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, the owner's settings for a new chat apply, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. (2) The body takes title, model, agent and folder, all optional; any other field is 400 invalid_request, so a request cannot pick the chat's key or its working directory: the directory is the folder's linked project, else the owner's default. A body over 64 KiB is 413 payload_too_large, a number we chose. (3) The choices are checked before anything is made. An agent GET /v1/models does not list to the owner is 404 agent_not_found. A folder that does not exist, or is an app's or a Bot's, is 404 folder_not_found. A model the harness does not serve is 400 model_rejected, and a model that names an agent is 400 invalid_request. A model cannot be checked while the harness's model list is not known yet, or on a harness that takes any name: the chat is then created, and its first turn reports the wrong model. (4) After any refusal there is no chat. The 201 comes only once the chat is saved, so it is there after a restart. When it cannot be saved the answer is 503 instance_unavailable and there is no chat; a create while the gateway is still opening the saved chats after a start is answered so too. A client that disconnects does not stop the create. (5) A retry with the same Idempotency-Key within 24 hours never makes a second chat. Unlike amendment (9) of that header, this holds when no first answer was kept because the gateway stopped: the retry is then 201 with the row of the chat the first request made. When that chat is no longer open, or the gateway stopped before it was saved, the retry is 404 idempotency_result_gone: look at the chat list, then create with a new key. While the gateway is still opening the saved chats after a start, the retry can be 503 instance_unavailable: send it again. A request without a key is not covered, and neither is a key older than 24 hours: each makes another chat.
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. |
+
+Request body fields (`application/json`), [ChatCreateRequest](schemas.md#chatcreaterequest):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | string | no | The chat's title, which no later title replaces by itself. Not only white space. Rows show it redacted and cut to 80 characters. Without it the chat is titled from its first messages. |
+| `model` | string | no | The language model of the chat's turns, spelled as the dashboard's model menu names it, or auto. Not an agent, unlike model elsewhere in this API. Without it the default model applies. |
+| `agent` | string | no | The agent or Bot that runs the chat, an id GET /v1/models lists to the owner, answered as the row's model. Without it the default agent runs it. |
+| `folder` | string | no | The id of a folder of the owner's own chat list, which must exist. A folder of an app or a Bot is refused. Without it the chat is in no folder. No route of this API lists folders yet. |
+
+Response `201`: The chat was created. The answer is its row in GET /v1/crew/chats.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [ChatSummary](schemas.md#chatsummary):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
+| `object` | `chat` | yes |  |
+| `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
+| `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
+| `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
+| `conductor` | boolean | yes | True on a Crew Mode conductor. |
+| `created_at` | [Timestamp](schemas.md#timestamp) or null | yes | The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid. |
+| `last_turn_at` | [Timestamp](schemas.md#timestamp) or null | yes |  |
+| `last_activity_at` | [Timestamp](schemas.md#timestamp) or null | yes |  |
+| `status` | string | yes | An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order. |
+| `last_speaker` | `user`, `agent`, `null` | yes | Who wrote the newest message of the chat's conversation; null before either did. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `model_rejected` | 400: invalid_request, or model_rejected when the harness does not serve the model. The dashboard's own refusal of a create keeps its code. Nothing was created. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers. |
+| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers. |
+| 404 | `agent_not_found`, `folder_not_found` | 404: agent_not_found, folder_not_found, not_found when the chat was closed before the answer, idempotency_result_gone when the chat of this key is no longer open or its create was cut off. |
+| 409 |  | idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the create. Nothing was created by this request. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
+
 ## GET /v1/crew/chats/{chat_id}/items
 
 Read one chat's messages and tool calls, paged.

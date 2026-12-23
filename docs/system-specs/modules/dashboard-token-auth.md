@@ -1010,6 +1010,13 @@ Its scope-table row names no scope.
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
+`POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
+`OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
+`APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
+`chats:list` included, and its handler asks for the machine owner. It then calls the
+dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
+caller's identity and `request.remote`, so a caller the Kiro relay named is still a
+remote one there.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.

@@ -1245,6 +1245,48 @@ async def list_chats(
     return result
 
 
+async def create_chat(
+    t: AsyncTransport,
+    body: m.ChatCreateRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.ChatSummary:
+    """Create a chat in the owner's dashboard
+
+    Amendment, 2026-12-23, proposed: Creates a chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one with a chosen model and agent. For the machine owner only; no scope reaches it yet. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, the owner's settings for a new chat apply, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. (2) The body takes title, model, agent and folder, all optional; any other field is 400 invalid_request, so a request cannot pick the chat's key or its working directory: the directory is the folder's linked project, else the owner's default. A body over 64 KiB is 413 payload_too_large, a number we chose. (3) The choices are checked before anything is made. An agent GET /v1/models does not list to the owner is 404 agent_not_found. A folder that does not exist, or is an app's or a Bot's, is 404 folder_not_found. A model the harness does not serve is 400 model_rejected, and a model that names an agent is 400 invalid_request. A model cannot be checked while the harness's model list is not known yet, or on a harness that takes any name: the chat is then created, and its first turn reports the wrong model. (4) After any refusal there is no chat. The 201 comes only once the chat is saved, so it is there after a restart. When it cannot be saved the answer is 503 instance_unavailable and there is no chat; a create while the gateway is still opening the saved chats after a start is answered so too. A client that disconnects does not stop the create. (5) A retry with the same Idempotency-Key within 24 hours never makes a second chat. Unlike amendment (9) of that header, this holds when no first answer was kept because the gateway stopped: the retry is then 201 with the row of the chat the first request made. When that chat is no longer open, or the gateway stopped before it was saved, the retry is 404 idempotency_result_gone: look at the chat list, then create with a new key. While the gateway is still opening the saved chats after a start, the retry can be 503 instance_unavailable: send it again. A request without a key is not covered, and neither is a key older than 24 hours: each makes another chat.
+    """
+    result: m.ChatSummary = await t.call(
+        "POST",
+        "/v1/crew/chats",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.ChatSummary},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_chat_items(
     t: AsyncTransport,
     chat_id: str,

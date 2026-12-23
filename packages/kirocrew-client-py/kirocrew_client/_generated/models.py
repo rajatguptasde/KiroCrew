@@ -185,6 +185,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_create: bool | None = None
+    """
+    Whether POST /v1/crew/chats, for the machine owner, is served (amendment, 2026-12-23, proposed).
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -204,6 +208,32 @@ class Limits(BaseModel):
     rate_limit_per_minute: int | None = None
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
+
+
+class ChatCreateRequest(BaseModel):
+    """
+    The chat to create. Every field may be left out. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    agent: Annotated[str | None, Field(min_length=1)] = None
+    """
+    The agent or Bot that runs the chat, an id GET /v1/models lists to the owner, answered as the row's model. Without it the default agent runs it.
+    """
+    folder: Annotated[str | None, Field(min_length=1)] = None
+    """
+    The id of a folder of the owner's own chat list, which must exist. A folder of an app or a Bot is refused. Without it the chat is in no folder. No route of this API lists folders yet.
+    """
+    model: Annotated[str | None, Field(min_length=1)] = None
+    """
+    The language model of the chat's turns, spelled as the dashboard's model menu names it, or auto. Not an agent, unlike model elsewhere in this API. Without it the default model applies.
+    """
+    title: Annotated[str | None, Field(max_length=200, min_length=1)] = None
+    """
+    The chat's title, which no later title replaces by itself. Not only white space. Rows show it redacted and cut to 80 characters. Without it the chat is titled from its first messages.
     """
 
 
@@ -1812,6 +1842,7 @@ class Error1(BaseModel):
                 "invalid_request",
                 "unsupported_parameter",
                 "unsupported_tool_type",
+                "model_rejected",
                 "invalid_scope",
                 "invalid_token",
                 "token_revoked",
@@ -1827,6 +1858,8 @@ class Error1(BaseModel):
                 "use_responses_api",
                 "not_found",
                 "model_not_found",
+                "agent_not_found",
+                "folder_not_found",
                 "method_not_supported",
                 "response_in_progress",
                 "chat_busy",

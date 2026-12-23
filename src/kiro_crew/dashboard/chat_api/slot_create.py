@@ -736,6 +736,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     crew_repeat = False
     # Why the start mode did not apply (`chat_default_mode`), or "".
     default_mode_refused = ""
+    # Set only by POST /v1/crew/chats (crew_api_chat_create), whose answer and key need
+    # the chat on disk.
+    from kiro_crew.dashboard.crew_api_chat_names import BIRTH_KEY
+
+    birth = request.get(BIRTH_KEY)
     async with contextlib.AsyncExitStack() as creation_stack:
         request_deferred_flush = creation_stack.enter_context(state.suspend_slots_push())
         if request_app and _requested_key:
@@ -843,6 +848,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 return False
 
             creation_stack.push_async_exit(_retract_newborn_on_raise)
+            if birth is not None:
+                birth.minted(slot, creation_stack)
         if is_new_slot and agent_kind and not slot.agent_kind:
             # The namespace the name was stated (or stamped) in travels with the
             # slot from birth, for every caller: the owner branch below re-records
@@ -1413,6 +1420,17 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 )
                 slot._folder_changed = previous_changed
                 folder_applied = False
+        # The last step that can refuse the create.
+        if birth is not None:
+            unsettled = await birth.settle(
+                slot, folder_applied, lambda: _persist_birth_line(state, slot)
+            )
+            if unsettled is not None:
+                if _retract_failed_newborn(state, slot):
+                    await drained_to_thread(
+                        restore_agent_selection, assignment_key, selection_change
+                    )
+                return unsettled
         if folder_id or title:
             # The create/recreate request has been authorized against this
             # transcript.  Do not let a rebind while the off-loop write waits on

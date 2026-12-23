@@ -415,6 +415,9 @@ class ConversationLog:
         cache_max: int = _TRANSCRIPT_CACHE_MAX,
     ):
         self._dir = base_dir or _sessions_dir()
+        #: Filename stems no listing or search of this log names: chats whose create
+        #: can still take them back.
+        self._unlisted: set[str] = set()
         # Bounded identity-keyed LRU caches. Bounded so
         # a long-lived gateway touching thousands of sessions cannot grow the
         # parsed-transcript working set without limit. Eviction is
@@ -732,10 +735,24 @@ class ConversationLog:
     def _canonical_key(key: str) -> str:
         return SessionCatalogProjection._canonical_key(key)
 
+    def hold_unlisted(self, key: str) -> None:
+        """Leave *key*'s transcript out of this log's listings and searches until
+        :meth:`release_unlisted`. A read of the transcript by its key is not changed."""
+        self._unlisted.add(_safe_key(key))
+
+    def release_unlisted(self, key: str) -> None:
+        """End :meth:`hold_unlisted`; repeated calls are harmless."""
+        self._unlisted.discard(_safe_key(key))
+
+    def _listed(self, rows: list[dict]) -> list[dict]:
+        if not self._unlisted:
+            return rows
+        return [row for row in rows if row.get("key") not in self._unlisted]
+
     def list_sessions(self, *, keys: Iterable[str] | None = None) -> list[dict]:
         if keys is None:
-            return self._catalog_projection.list_sessions()
-        return self._catalog_projection.list_sessions(keys=keys)
+            return self._listed(self._catalog_projection.list_sessions())
+        return self._listed(self._catalog_projection.list_sessions(keys=keys))
 
     def list_sessions_indexed(self) -> list[dict]:
         """:meth:`list_sessions` answered from the in-memory listing index.
@@ -747,7 +764,7 @@ class ConversationLog:
         file replaced under a listed name) shows by the listing after the next
         reconcile, at most ``history_listing_index.RECONCILE_SECS`` apart.
         """
-        return self._listing_index.list_sessions()
+        return self._listed(self._listing_index.list_sessions())
 
     def warm_listing_index(self, should_stop: Callable[[], bool] | None = None) -> bool:
         """Build the :meth:`list_sessions_indexed` index now; True when it is built.
@@ -765,7 +782,8 @@ class ConversationLog:
         Both answer as the direct scan answers them (see
         ``SessionListingIndex.list_sessions_status``), as current as :meth:`list_sessions_indexed`.
         """
-        return self._listing_index.list_sessions_status()
+        rows, complete = self._listing_index.list_sessions_status()
+        return self._listed(rows), complete
 
     def newest_session_stems(self, max_entries: int) -> tuple[list[tuple[str, float]], bool]:
         return self._catalog_projection.newest_session_stems(max_entries)

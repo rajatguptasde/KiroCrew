@@ -380,6 +380,9 @@ class DashboardPersistenceCoordinator:
         try:
             path = self._config_dir_provider() / "open_slots.json"
             ready = unlisted_ready_workers(owner)
+            # Read before the live slots: a create registers its chat again before it
+            # drops this mark, so one of the two reads always has the chat.
+            settling = list(getattr(owner, "_slots_settling", ()))
             # Incognito, temporary, and future non-persistent modes must never
             # be resurrected by a later gateway process.
             keys = [
@@ -394,6 +397,7 @@ class DashboardPersistenceCoordinator:
                 # An untaken ready worker is no tab yet: a restart does not reopen it.
                 and name not in ready
             ]
+            keys.extend(key for key in settling if key not in keys)
             # A transient read failure during restore must not let the next
             # live-slot snapshot erase the unread key permanently. The restore
             # guard above also protects iteration from its sole mutator.

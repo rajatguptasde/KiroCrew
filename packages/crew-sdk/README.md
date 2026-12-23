@@ -65,6 +65,11 @@ A generated function returns `{ data, error, response }`. `unwrap` gives the dat
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
 runs a second turn.
 
+To create a chat in the owner's dashboard, the machine owner uses `createChat` (`create_chat` in
+Python and Rust) with any of `title`, `model` (the language model), `agent` and `folder`. The
+answer is the chat's row, whose `id` the other chat calls take. Give each create its own
+`Idempotency-Key`, so that a retry does not make a second chat.
+
 To follow a dashboard chat's running turn, the machine owner uses
 `crew.streamChat(chatId, { responseId, startingAfter })` in TypeScript,
 `stream_chat(crew, chat_id, response_id=response_id, starting_after=cursor)` in Python,

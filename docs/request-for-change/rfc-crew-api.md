@@ -167,6 +167,7 @@ updates, approvals, conversation changes, notices and catching up after a discon
 gateway and its engine the protocol is ACP, and it stays there: a third party never speaks ACP.
 A dashboard chat follows the same split: its running turn is `GET /v1/crew/chats/{chat_id}/stream`,
 and everything else is `GET /v1/crew/events` (proposed amendment, 2026-12-15).
+The machine owner creates one with `POST /v1/crew/chats` (proposed amendment, 2026-12-23).
 
 | Object | What it is |
 |---|---|
@@ -178,7 +179,7 @@ and everything else is `GET /v1/crew/events` (proposed amendment, 2026-12-15).
 
 #### 3.1 The Public endpoints
 
-There are 49 Public operations, counted by method and path, and three more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, and `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15). Each belongs to one phase:
+There are 49 Public operations, counted by method and path, and four more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, and `POST /v1/crew/chats`, proposed amendment, 2026-12-23). Each belongs to one phase:
 
 1. **Phase 1a** (18 operations): what every integration needs. Turns, conversations, events,
    approvals, `/v1/models`, capabilities, instance information and the app's own grant.
@@ -217,6 +218,7 @@ There are 49 Public operations, counted by method and path, and three more below
 | GET | `/v1/crew/bots/{id}/reports` | `bots:read` | — | 1b, preview | A Bot's weekly and monthly reports |
 | POST | `/v1/crew/bots/{id}/wake` | `bots:wake` | — | 1b, preview | Wake a Bot; the body carries only a reference number |
 | GET | `/v1/crew/chats` | `chats:list` | — | 1b, preview | The user's chats on this Kiro Crew, metadata only (proposed amendment, 2026-12-06) |
+| POST | `/v1/crew/chats` | machine owner only (no scope yet) | — | 1b, preview | Creates a chat in the owner's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one with a chosen model and agent. The body takes `title`, `model` (the language model), `agent` (an id `GET /v1/models` lists) and `folder` (the id of a folder of the owner's), all optional; any other field is 400 `invalid_request`, so a request picks neither the chat's key nor its working directory. The agent, the model and the folder are checked before anything is made. The answer is 201 with the chat's `ChatSummary`, once the chat is saved; its id works at once on the other chat routes. Accepts `Idempotency-Key` (proposed amendment, 2026-12-23) |
 | GET | `/v1/crew/chats/{chat_id}/items` | machine owner only (no scope yet) | — | 1b, preview | A chat's messages as `message` items and its tool calls as `mcp_call` items, an approval shown on its call, the texts redacted as the dashboard sends them. While a turn runs, its own rows are left out until it ends. An id the chat list would not list to the caller is answered as an unknown id, and a chat whose running turn's rows cannot be told apart is answered 409 `chat_busy` (proposed amendment, 2026-12-15, amended 2026-12-16). Each item names its row's time in `crew.ts`, and a tool call its `crew.tool_call_id` (proposed amendment, 2026-12-17) |
 | GET | `/v1/crew/chats/{chat_id}/stream` | machine owner only (no scope yet) | — | 1b, preview | The running turn of a dashboard chat as Server-Sent Events of the Responses subset, one `message` item per text segment and, between them in turn order, one `mcp_call` item per tool call and one `mcp_approval_request` item, with its `apr_` id, per approval the turn raises (proposed amendment, 2026-12-17). `sequence_number` counts within the run of the turn; `response_id` (the id in `response.created`) with `starting_after=N` resumes that run after event N, and a `response_id` that is not the running turn's is 410 `response_ended`. Nothing is stored: when no turn runs the answer is 404 `turn_not_running`, and the chat's items hold the reply. An id the chat list would not list to the caller is answered as an unknown id (proposed amendment, 2026-12-15) |
 | GET | `/v1/crew/artifacts` | `artifacts:read` | — | 1b, preview | List the grant's artifacts |
@@ -569,6 +571,8 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
 | 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision`, an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
+| 400 | `invalid_request_error` | `model_rejected` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, the harness does not serve the language model named |
+| 404 | `not_found_error` | `agent_not_found`, `folder_not_found` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, no agent or Bot has that id, or no folder of the owner's own has that id |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
 | 409 | `conflict_error` | `response_in_progress` | The conversation already has a turn running |
@@ -680,6 +684,14 @@ is 503; a JSON-answered turn stopped because its caller's connection dropped is 
 so its retry runs a new turn; a JSON answer over 256 KiB is not kept;
 one caller keeps at most 10,000 keys at once. `POST /v1/responses/{response_id}/cancel` keeps its
 accepted amendment (5): it does not read the key, and a repeated cancel answers the turn's state.
+
+On `POST /v1/crew/chats` a retry with the same key never makes a second chat, a gateway restart
+included: the key and the chat's own record are on disk before the chat is shown. When no answer was
+kept because the gateway stopped, the retry is 201 with the row of the chat the first request made.
+It is 404 `idempotency_result_gone` when that chat is no longer open or was not saved before the stop,
+and it can be 503 `instance_unavailable` while the gateway still opens the saved chats after a start.
+A request without a key, or with a key older than 24 hours, makes another chat (proposed amendment,
+2026-12-23).
 
 ### 5. Event stream
 
