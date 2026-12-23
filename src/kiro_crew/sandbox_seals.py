@@ -215,8 +215,9 @@ def _configured_kiro_hooks_dirs() -> list[str]:
     """The ``agent.kiro_hooks_dir`` folder Crew reads hooks from, as written and resolved.
 
     The setting as written (``~`` expanded, a relative one made absolute from this
-    process's directory, as the reader resolves it; the reader rejects a ``..`` part, so
-    no link on the way is skipped), so the seal also holds a link on its way, then the
+    process's directory, as the reader resolves it; a setting with a ``..`` part, which
+    the reader rejects, is never sealed, so no link on the way is skipped), so the seal
+    also holds a link on its way, then the
     folder Crew resolves it to (``agent.resolved_kiro_hooks_dir``, which falls back to the
     default for an unset, rejected or unreadable setting). A setting that resolves to a
     default folder is kept when it is an accepted alias of it, so its link is pinned too.
@@ -233,6 +234,10 @@ def _configured_kiro_hooks_dirs() -> list[str]:
         resolved = os.path.normpath(str(agent.resolved_kiro_hooks_dir(config)))
         value = (config.get("agent") or {}).get("kiro_hooks_dir")
         if not (isinstance(value, str) and value):
+            return []
+        if os.pardir in Path(os.path.expanduser(value)).parts:
+            # The reader rejects a ``..`` part and reads the default, so even a setting
+            # that lands on a default folder names no accepted alias to pin.
             return []
         written = os.path.abspath(os.path.expanduser(value))  # as Crew resolves it
         if resolved in _default_kiro_hooks_dirs() and os.path.realpath(written) != resolved:

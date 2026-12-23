@@ -861,3 +861,23 @@ def test_the_seal_reads_the_setting_once_for_both_spellings(
     monkeypatch.setattr(agent, "_load_json", counted)
     assert str(configured.resolve()) in sandbox._configured_kiro_hooks_dirs()
     assert len(reads) == 1
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
+def test_a_dotdot_setting_that_aliases_the_default_folder_pins_no_alias(
+    hooks_home: Path, backend: str
+) -> None:
+    """The reader rejects the ``..`` and reads the default, so the alias is not the setting."""
+    default = hooks_home / ".kiro" / "hooks"
+    default.mkdir()
+    (hooks_home / "work").mkdir()
+    alias = hooks_home / "hooks-link"
+    alias.symlink_to(default)
+    _configure_hooks_dir("~/work/../hooks-link")
+    assert agent.resolved_kiro_hooks_dir() == default  # rejected: Crew reads the default
+    assert sandbox._configured_kiro_hooks_dirs() == []
+    request = SandboxRequest(tier="standard", backend=backend)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert str(alias) not in plan.readonly
+    assert str(default) in plan.readonly

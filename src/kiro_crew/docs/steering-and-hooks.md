@@ -797,6 +797,9 @@ for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to 
 names, when Kiro Crew reads your hooks from there, is covered the same way, except
 that the links in it are not followed, so a file a hook there links to outside it
 stays writable, and a hook file there with a second hard link is not reported.
+A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
+from the new folder at its next turn, but its sandbox keeps sealing the folder it
+started with, so start a new chat after you change the setting.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
