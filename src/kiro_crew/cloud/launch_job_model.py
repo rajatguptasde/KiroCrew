@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
@@ -243,6 +243,10 @@ class LaunchJob:
     #: An attached host's facts (``cloud/attach_engine.py``): its port, when and for which
     #: app the owner attached it, the remote user, and the last preflight. ``{}`` otherwise.
     attach: dict = field(default_factory=dict)
+    #: What a lane writes down for itself while it provisions, so a launch interrupted by a
+    #: gateway restart resumes from what is already done (``LaneState``). Plain scalars
+    #: only; ``{}`` for a lane that keeps nothing.
+    lane_state: dict = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -319,6 +323,7 @@ class LaunchJob:
             "removal_checks": self.removal_checks,
             "app_pod_tips": list(self.app_pod_tips),
             "attach": dict(self.attach),
+            "lane_state": dict(self.lane_state),
         }
 
     @classmethod
@@ -388,7 +393,53 @@ class LaunchJob:
             removal_checks=_count_field(d.get("removal_checks")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
             attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
+            lane_state=_scalars_field(d.get("lane_state")),
         )
+
+
+#: The lane state key whose sentence the provision step shows below the machine's id once
+#: provisioning is done (``LaneState.note``).
+LANE_NOTE = "note"
+
+
+def _scalars_field(value: object) -> dict:
+    """A stored lane state: string keys with plain scalar values; ``{}`` for anything else."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(k): v
+        for k, v in value.items()
+        if isinstance(v, (str, int, float, bool)) and not isinstance(k, bool)
+    }
+
+
+class LaneState:
+    """A lane's durable notes for one launch, handed to its engine by the launch job.
+
+    ``provision`` and ``resume_provision`` take it as the optional keyword ``lane_state``.
+    :meth:`put` writes the job to disk before it returns, so what a lane put down before a
+    gateway restart is what its ``resume_provision`` reads after it: the lane can record
+    "this machine is proven mine" before it destroys the means of proving it again.
+    """
+
+    def __init__(self, job: "LaunchJob", save: Callable[[], None]) -> None:
+        self._job = job
+        self._save = save
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._job.lane_state.get(key, default)
+
+    def put(self, **values: Any) -> None:
+        """Record *values* (str, int, float or bool each) and save the job."""
+        bad = [k for k, v in values.items() if not isinstance(v, (str, int, float, bool))]
+        if bad:
+            raise TypeError(f"lane state takes plain values only: {sorted(bad)}")
+        self._job.lane_state.update(values)
+        self._save()
+
+    def note(self, text: str) -> None:
+        """A sentence for the provision step once it is done (``LANE_NOTE``)."""
+        self.put(**{LANE_NOTE: text})
 
 
 def _commits_field(value: object) -> list:

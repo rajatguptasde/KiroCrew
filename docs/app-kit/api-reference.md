@@ -3239,7 +3239,7 @@ async def add_host(ctx, profile):
 A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing started, its
 `code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`, `"invalid_argument"`,
 `"hosts_unavailable"` (no cloud launcher in this Gateway), `"unknown_provider"`,
-`"unknown_profile"`, `"size_not_allowed"`, `"lifetime_too_long"`, `"host_limit_reached"`,
+`"unknown_profile"`, `"size_not_allowed"`, `"size_not_on_lane"` (the lane lists its own sizes and that key is not one of them; `providers()` row `sizes` names the ones it takes), `"lifetime_too_long"`, `"host_limit_reached"`,
 `"launch_already_running"` (another launch is running, and one runs at a time across the Gateway: the reason says whose, and what you can do, which is to wait, or `remove` it when it is your own host),
 `"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"unknown_host"` (no host of yours has that id),
 `"no_saved_key"` (`sign_in="api_key"` and the owner saved no Kiro API key) and

@@ -64,6 +64,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from kiro_crew.apps import host_pods_key as hpk
+from kiro_crew.apps import host_pods_status_cache as status_cache
 from kiro_crew.apps import hosts_sdk as hs
 
 if TYPE_CHECKING:
@@ -438,14 +439,22 @@ async def pod(
             row.resources = _resources(jid, pod_name, f"commit={sha[:12]}")
             state, job, lane, parts = await _host(sdk, row, jid, up=True)
             _preflight_refusal(job, row)
-            return await _up(
-                state, job, lane, pod_name, path, sha, row, fetch_bases=fetch_bases, parts=parts
-            )
+            status_cache.forget(state, jid, pod_name)
+            try:
+                return await _up(
+                    state, job, lane, pod_name, path, sha, row, fetch_bases=fetch_bases, parts=parts
+                )
+            finally:
+                status_cache.forget(state, jid, pod_name)
         count = _lines(lines, row) if verb == "logs" else 0
         state, job, lane, _parts = await _host(sdk, row, jid)
         _own_pod(job, pod_name, row)
         if verb == "status":
-            answer = await _verb(lane, "status", pod_name, row=row)
+            answer = status_cache.read(state, jid, pod_name)
+            if answer is None:
+                answer = await _verb(lane, "status", pod_name, row=row)
+                keep = status_cache.keep_secs(lane, answer)
+                status_cache.remember(state, jid, pod_name, answer, keep)
             view = _status_view(jid, pod_name, answer)
             from kiro_crew.cloud.attach_engine import is_attached
 
@@ -455,8 +464,12 @@ async def pod(
                     # A gateway that restarted while the host waits: watch it again.
                     hpk.start_delivery(state, job, pod_name)
             return view
+        if verb in ("restart", "down"):
+            # A kept status answer is about the pod before this call changed it.
+            status_cache.forget(state, jid, pod_name)
         if verb == "restart":
             answer = await _verb(lane, "restart", pod_name, row=row, wait=240)
+            status_cache.forget(state, jid, pod_name)
             fields = _pod_fields(_dict(answer.get("pod")))
             if fields["status"] == "up" and fields["health"] != 200:
                 fields["status"] = "starting"
@@ -471,6 +484,7 @@ async def pod(
             }
         await close_forward(state, sdk.app_name, jid, pod_name)
         answer = await _verb(lane, "down", pod_name, row=row, wait=300)
+        status_cache.forget(state, jid, pod_name)
         await _release(state, jid, pod_name)
         return {"job_id": jid, "name": pod_name, "outcome": str(answer.get("outcome") or "")}
 

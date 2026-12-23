@@ -50,6 +50,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     CANCELLED,
     DONE,
     FAILED,
+    LANE_NOTE,
     PENDING,
     RUNNING,
     STEP_ACTIVE,
@@ -63,6 +64,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     STEP_SKIPPED,
     TERMINAL,
     UNREADABLE_TARGET_ERROR,
+    LaneState,
     LaunchJob,
     LaunchStep,
     SigninPrompt,
@@ -1231,6 +1233,9 @@ def run_launch(
                 extra["cancelled"] = cancel.is_set
             if checks_tag:
                 extra["on_tag_checked"] = lambda: _note_tag_checked(job, store)
+            notes = LaneState(job, functools.partial(store.save, job))
+            if _accepts_keyword(engine.provision, "lane_state"):
+                extra["lane_state"] = notes
             try:
                 if resume is not None:
                     job.instance_id = resume(
@@ -1238,6 +1243,7 @@ def run_launch(
                         profile=job.profile,
                         region=job.region,
                         on_progress=show_progress,
+                        **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1262,7 +1268,8 @@ def run_launch(
                 if cancel.is_set():
                     raise LaunchCancelled() from None
                 raise
-            s.detail = job.instance_id
+            note = str(job.lane_state.get(LANE_NOTE) or "")
+            s.detail = job.instance_id + (f"\n{note}" if note else "")
             s.state = STEP_DONE
             store.save(job)
 

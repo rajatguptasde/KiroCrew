@@ -455,7 +455,7 @@ def test_a_host_counts_from_its_provision_step() -> None:
 @pytest.mark.parametrize(
     ("launched_by", "says", "never"),
     [
-        (APP, "ctx.hosts.remove", "crew setup"),
+        (APP, "remove that host from this app", "ctx.hosts"),
         ("other-app", "cancel it from the app that started it", "other-app"),
         ("", "the owner's own crew setup", "cancel it before starting another"),
     ],

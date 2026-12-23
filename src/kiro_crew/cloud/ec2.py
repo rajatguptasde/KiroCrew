@@ -1290,11 +1290,7 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
             return None
         missing = aws.map_missing_action(err)
         lead = f"could not query stack {stack_name(tag)}"
-        summary = (
-            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
-            if missing
-            else ""
-        )
+        summary = f"{lead}: {aws.grant_remedy(missing, err)}" if missing else ""
         cause = err.strip()[:300]
         raise aws.AWSError(
             f"{summary} — {cause}" if summary else f"{lead}: {cause}",
