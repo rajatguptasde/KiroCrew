@@ -12,6 +12,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.dashboard import openai_compat
 from kiro_crew.dashboard.openai_compat import _flatten_messages, _make_id, api_completions
+from kiro_crew.dashboard.turn_dispatch import TURN_TIMEOUT_KIND, claim_turn_limit, turn_limit_fired
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 
 
@@ -528,6 +529,33 @@ class TestSlotTargeting:
         # Named slot should NOT be cleaned up
         assert slot.key in state._slots
 
+    async def test_a_named_slots_time_limit_is_seen_by_its_turn_and_leaves_a_card(self):
+        """The bell rings off ``turn_limit_fired``; the caller gets an error, not a stop."""
+        slot = _make_slot()
+        state = _make_state(slot)
+        body = {"id": "chat", "model": "vanellope", "messages": [{"role": "user", "content": "hi"}]}
+
+        async def fake_run_chat(s, sl, prompt, **_kwargs):
+            claim_turn_limit(asyncio.current_task())
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cut = turn_limit_fired(asyncio.current_task())
+                slot._pending.append(_CUT_DONE if cut else {"cls": "done"})
+                slot.event.set()
+
+        with (
+            patch("kiro_crew.dashboard.openai_compat._run_chat", side_effect=fake_run_chat),
+            patch("kiro_crew.dashboard.turn_dispatch.chat_turn_timeout_secs", return_value=0.01),
+        ):
+            resp = await api_completions(_make_request(body, state))
+            done, _ = await asyncio.wait([slot.task], timeout=5)
+
+        assert done and isinstance(slot.task.exception(), TimeoutError), "pending, or not cut"
+        assert (resp.status, json.loads(resp.body)["code"]) == (502, "turn_failed")
+        kinds = [(call.kwargs.get("meta") or {}).get("kind") for call in slot.append.mock_calls]
+        assert kinds.count(TURN_TIMEOUT_KIND) == 1
+
     async def test_no_id_creates_ephemeral_slot(self):
         slot = _make_slot()
         state = _make_state(slot)
@@ -810,6 +838,10 @@ _RUNTIME_ERROR_ROW = {
     "content": "❌ the default agent spec kirocrew.json is missing",
     "meta": None,
 }
+_CUT = {"kind": TURN_TIMEOUT_KIND}
+_CUT_DONE = {"role": "done", "cls": "done", "meta": _CUT}
+_CUT_CARD = {"role": "error", "content": "limit", "meta": _CUT}
+_NEXT_TURN = {"role": "chunk", "content": "the next queued entry"}
 _RETRY_NOTICE_ROW = {
     "role": "error",
     "content": "⟳ Session busy — retrying…",
@@ -897,9 +929,10 @@ class TestTurnErrorRow:
             assert data["choices"][0]["message"]["content"] == "recovered"
             assert data["choices"][0]["finish_reason"] == "stop"
 
+    @pytest.mark.parametrize("end", [[_RUNTIME_ERROR_ROW], [_CUT_DONE], [_CUT_CARD, _NEXT_TURN]])
     @pytest.mark.parametrize("stream", [False, True])
-    async def test_an_error_after_partial_text_still_fails(self, stream):
-        rows = [{"role": "chunk", "content": "half an ans"}, _RUNTIME_ERROR_ROW]
+    async def test_an_error_after_partial_text_still_fails(self, stream, end):
+        rows = [{"role": "chunk", "content": "half an ans"}, *end]
         resp, text = await _complete(rows, stream=stream)
 
         if stream:

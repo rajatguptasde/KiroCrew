@@ -67,7 +67,7 @@ from kiro_crew.dashboard.slot_ownership import (
     app_owns_slot_session,
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
-from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
+from kiro_crew.dashboard.turn_dispatch import TURN_TIMEOUT_KIND, bounded_chat_turn
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
     SOURCE_USER,
@@ -921,7 +921,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # cancel would surface as an HTTP 500 instead of the graceful
         # compaction-timeout result.
         task = asyncio.create_task(
-            asyncio.wait_for(
+            bounded_chat_turn(
                 _run_chat(
                     state,
                     slot,
@@ -945,12 +945,15 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     # dashboard caller is unchanged.
                     _turn_actor="app" if request_app else ("crew" if sandboxed else ""),
                 ),
-                timeout=chat_turn_timeout_secs(),
+                state=state,
+                slot=slot,
             )
         )
         slot.task = task
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
+        # A reader that answered at ``done`` never asks how the task ended.
+        task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
         # The slot reads running now; push it, as the dashboard send does.
         # The suspend block logs a failing flush, so it cannot fail the request.
         with state.suspend_slots_push():
@@ -1012,6 +1015,8 @@ class _TurnOutcome:
         role = msg.get("role")
         meta = msg.get("meta")
         meta = meta if isinstance(meta, dict) else {}
+        if meta.get("kind") == TURN_TIMEOUT_KIND:  # the cut turn's ``done``, or its card
+            self.reason, self._pinned = self.reason or "the turn hit its time limit", True
         if role == "error":
             if meta.get("kind") == TRANSIENT_RETRY_KIND:
                 return

@@ -53,8 +53,7 @@ logger = logging.getLogger(__name__)
 
 # Absolute ``loop.time()`` deadline of the turn currently running, published by
 # :func:`_bounded_turn` so code INSIDE the turn can size its own waits against
-# the budget that is actually left. ``None`` outside a bounded turn (the OpenAI
-# compatibility path bounds its turn with a bare ``wait_for``, and unit tests
+# the budget that is actually left. ``None`` outside a bounded turn (unit tests
 # call the resolvers directly), in which case callers fall back to the
 # ceiling-relative bound.
 _TURN_DEADLINE: ContextVar[float | None] = ContextVar("kirocrew_turn_deadline", default=None)
@@ -62,6 +61,11 @@ _TURN_DEADLINE: ContextVar[float | None] = ContextVar("kirocrew_turn_deadline", 
 _TURN_LIMIT_HOLD: ContextVar[Callable[[], Callable[[], None]] | None] = ContextVar(
     "kirocrew_turn_limit_hold", default=None
 )
+# The running turn's limit, published by _bounded_turn: whether it ``fired``, and the ``runner``
+# task that claimed it. One dict, shared by every task that runs in a copy of this context.
+_TURN_LIMIT: ContextVar["dict[str, Any] | None"] = ContextVar("kirocrew_turn_limit", default=None)
+# The ``runner`` whose turn tail this context runs: the tail is a task of its own.
+ENDING_RUNNER: ContextVar["asyncio.Task[Any] | None"] = ContextVar("kirocrew_ending", default=None)
 
 _NativeTimeoutCancel = Callable[["asyncio.Task[Any]"], Awaitable["CancelOutcome | None"]]
 
@@ -109,6 +113,16 @@ def _turn_budget_remaining() -> float | None:
         # cannot be compared to anything here.
         return None
     return deadline - loop.time()
+
+
+def claim_turn_limit(runner: "asyncio.Task[Any] | None") -> None:
+    """Name *runner* as the limit's turn. The first claim holds, not a later turn's."""
+    (_TURN_LIMIT.get() or {}).setdefault("runner", runner)
+
+
+def turn_limit_fired(runner: "asyncio.Task[Any] | None") -> bool:
+    """Whether the time limit of the turn *runner* runs fired, so its dispatch posts the card."""
+    return _TURN_LIMIT.get() == {"fired": True, "runner": runner}
 
 
 def hold_turn_limit() -> Callable[[], None]:
@@ -715,6 +729,7 @@ async def _bounded_turn(
         if task is None or task.done():
             return
         deadline_fired = True
+        limit["fired"] = True
         try:
             deadline_task = loop.create_task(_cancel_native_then_unwind())
         except RuntimeError:
@@ -782,6 +797,9 @@ async def _bounded_turn(
     previous_deadline = _TURN_DEADLINE.get()
     previous_limit = TURN_LIMIT_SECS.get()
     previous_hold = _TURN_LIMIT_HOLD.get()
+    previous_claim = _TURN_LIMIT.get()
+    limit: "dict[str, Any]" = {"fired": False}
+    _TURN_LIMIT.set(limit)
     _TURN_DEADLINE.set(loop.time() + timeout_secs)
     TURN_LIMIT_SECS.set(float(timeout_secs))
     _TURN_LIMIT_HOLD.set(_hold_limit)
@@ -852,6 +870,7 @@ async def _bounded_turn(
         _TURN_DEADLINE.set(previous_deadline)
         TURN_LIMIT_SECS.set(previous_limit)
         _TURN_LIMIT_HOLD.set(previous_hold)
+        _TURN_LIMIT.set(previous_claim)
         if task is not None and not task.done():
             # The wrapper itself was cancelled, or setup failed after Task
             # creation.  Cancel AND join it: cancellation alone can leave an

@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.dashboard.turn_dispatch import ENDING_RUNNER, TURN_TIMEOUT_KIND, turn_limit_fired
 from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notify_turn_limit,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -492,7 +494,9 @@ async def _finish_queue_cycle(
             and await _start_next_queued_turn(state, slot)
         ):
             return
-    slot.append("done", "", "done")
+    # The time limit's card comes after this row, so the row itself says the turn was cut.
+    cut = turn_limit_fired(ENDING_RUNNER.get())
+    slot.append("done", "", "done", meta={"kind": TURN_TIMEOUT_KIND} if cut else None)
     # Frontend contract: the dashboard treats the first `slots` frame reporting
     # `running: false` as the turn's end (runState settleEndedActiveTurn), so all
     # content is already out, `slot.task = None` precedes the push and the push
@@ -762,6 +766,7 @@ class _TurnExit:
 
     __slots__ = (
         "actor",
+        "bell_settled",
         "depth",
         "ended",
         "failed",
@@ -773,6 +778,7 @@ class _TurnExit:
         "reached_provider",
         "responsive_owner",
         "runner",
+        "session_key",
         "stop_reason",
         "turn_id",
         "turn_no",
@@ -783,6 +789,9 @@ class _TurnExit:
         # this turn's own recovery from a new turn (``_start_next_queued_turn``).
         self.actor = ""
         self.turn_id = ""
+        # The turn rang its own dead-turn note, or a person stopped it: its time
+        # limit rings none (``_notify_turn_limit``).
+        self.bell_settled = False
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
@@ -799,6 +808,8 @@ class _TurnExit:
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
+        # The slot's session as the turn started; a channel rebind moves the slot's own.
+        self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
@@ -1043,6 +1054,8 @@ async def _end_turn_tail(
             result,
             replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
         )
+    generation = getattr(slot, "_turn_generation", None)
+    ENDING_RUNNER.set(turn_exit.runner)
     await _hand_off_queue(
         state,
         slot,
@@ -1051,6 +1064,9 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # After the hand-off: a chat whose next turn started has not stopped.
+    if getattr(slot, "_turn_generation", None) == generation:
+        _notify_turn_limit(state, slot, turn_exit)
 
 
 def _hand_off_unstarted_turn(
