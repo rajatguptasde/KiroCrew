@@ -83,12 +83,6 @@ _MAX_RENDERS = 3
 _DIGEST_EPOCH = 0.0
 
 
-def _digest_clock(epoch: float | None) -> str:
-    """A time as its whole epoch seconds, for the digest render only: it reads
-    neither "now" nor the configured zone."""
-    return "" if epoch is None else f"{epoch:.0f}"
-
-
 # The quiet line is fixed text, never model output, in the owner's set reply
 # language (``_preferred_language``), else picked by the script of the owner's
 # last three genuine messages; Latin-script and unknown text get English. It is
@@ -1317,9 +1311,6 @@ async def _compose(
         checked_at=inputs.clock(checked_epoch),
         clean=_clean,
         terminal=work_item_is_terminal,
-        # The digest render must not change with the date or the zone: a time that
-        # gains its date tomorrow would re-send an unchanged welcome.
-        clock=_digest_clock if checked_epoch == _DIGEST_EPOCH else inputs.clock,
     )
     # Every ledger string was redacted as it was cleaned; this scan of the exact
     # text the row posts is the last check. A hit returns "": the caller posts
