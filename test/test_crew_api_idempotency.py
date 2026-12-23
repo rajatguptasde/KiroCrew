@@ -21,6 +21,9 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_crew_api_responses import (  # noqa: F401 -- fixtures
     AS_OWNER,
     ASK,

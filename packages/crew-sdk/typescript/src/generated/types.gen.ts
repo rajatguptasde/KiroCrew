@@ -603,7 +603,7 @@ export type CreateNotificationRequest = {
  */
 export type CreateResponseRequest = {
     /**
-     * Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
+     * Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
      */
     background?: boolean;
     /**
@@ -1205,7 +1205,7 @@ export type GrantSelf = {
 export type GrantStatus = 'active' | 'throttled' | 'paused' | 'revoked';
 
 /**
- * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+ * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; output is empty when it may no longer be read.
  */
 export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch';
 

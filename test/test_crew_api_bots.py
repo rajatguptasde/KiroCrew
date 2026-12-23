@@ -18,6 +18,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
@@ -1079,3 +1082,21 @@ def test_the_startup_prune_holds_this_path_like_the_owners_roster() -> None:
     assert server_mod._crewmate_prune_gate_holds_path(PATH)
     assert server_mod._crewmate_prune_gate_holds_path("/v1/crew/owner/bots")
     assert not server_mod._crewmate_prune_gate_holds_path("/v1/crew/botsy")
+
+
+@pytest.mark.asyncio
+async def test_a_bot_taken_away_during_the_read_is_left_out(
+    world, store, clock, monkeypatch
+) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _read_then_taken(slug: str, member: str) -> dict[str, Any]:
+        record = read_goals(slug, member)
+        monkeypatch.setattr(store, "bots_in_range", lambda _grant_id, _now_is: [REVIEWER])
+        return record
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_taken)
+    status, body = await _list(_as_app(_request(), store, tokens))
+    assert len(world.goals) == 2
+    assert (status, [row["id"] for row in body["data"]]) == (200, [REVIEWER])

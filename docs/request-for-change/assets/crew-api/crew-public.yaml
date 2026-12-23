@@ -3864,7 +3864,9 @@ paths:
         before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400
         invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh
         request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the
-        answer is what that fresh request gets. (8) Idempotency-Key is not read.'
+        answer is what that fresh request gets. (8) Idempotency-Key is not read. (9) (amendment, 2026-12-23,
+        proposed) A credential that no longer holds once gh ended gets 200 with the exit code, stdout and stderr
+        empty and truncated true.'
       requestBody:
         required: true
         content:

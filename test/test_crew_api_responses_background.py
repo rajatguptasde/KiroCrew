@@ -417,6 +417,25 @@ async def test_a_turn_its_caller_already_cancels_keeps_that_end(monkeypatch) -> 
     assert backgrounds.LEASE_LOST not in entry
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers, holds", [([None, None, True], True), ([None, False], False)])
+async def test_an_approval_being_updated_is_asked_again_before_it_is_believed(
+    monkeypatch, answers, holds
+) -> None:
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    left = list(answers)
+    assert await backgrounds.holds_once_settled(lambda: left.pop(0)) is holds
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_an_approval_that_never_settles_does_not_hold(monkeypatch) -> None:
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    asked: list[None] = []
+    assert await backgrounds.holds_once_settled(lambda: asked.append(None)) is False
+    assert len(asked) == backgrounds.UNSETTLED_TRIES + 1
+
+
 def test_a_grant_record_that_cannot_be_read_does_not_hold_the_lease(monkeypatch) -> None:
     from kiro_crew.dashboard import local_authorization
 
@@ -446,3 +465,27 @@ async def test_a_background_turn_is_stopped_by_cancel(client) -> None:
     assert event["response"] == body["id"]
     assert event["data"]["status"] in {"cancelled", "incomplete", "failed"}
     assert (await _read(client, body["id"]))["status"] == event["data"]["status"]
+
+
+@pytest.mark.asyncio
+async def test_a_background_turn_too_large_to_keep_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr(responses, "MAX_REQUEST_BYTES", 1)
+    response, body = await _ask(client, BACKGROUND)
+    assert (response.status, body["error"]["code"]) == (413, "payload_too_large")
+    assert client.turn.entered == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "works, status, code",
+    [(False, 403, "insufficient_scope"), (None, 503, "instance_unavailable")],
+)
+async def test_a_background_turn_whose_grant_ended_or_cannot_be_read_does_not_start(
+    client, monkeypatch, works, status, code
+) -> None:
+    from kiro_crew.dashboard import crew_api_bot_wake
+
+    monkeypatch.setattr(crew_api_bot_wake, "_grant_stream_open", lambda _stream: works)
+    response, body = await _ask(client, BACKGROUND)
+    assert (response.status, body["error"]["code"]) == (status, code)
+    assert client.turn.entered == []

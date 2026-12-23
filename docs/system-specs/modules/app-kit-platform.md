@@ -16667,7 +16667,9 @@ kind and App identity on that same credential before the call. A first-party ses
 is the exit code and the redacted output, each stream cut to 1 MiB after redaction; once
 `gh` may have started it is 200 even when it did not finish (`error`), and a call that ran
 nothing because no trusted `gh` is installed or the audit log refused its first row is
-`503 instance_unavailable`. A refusal of the SDK is `403 command_refused` with the SDK's
+`503 instance_unavailable`. A credential that no longer holds once `gh` ended is told the exit
+code alone: `stdout` and `stderr` are empty and `truncated` is true, since a refusal would read
+as a command that never ran. A refusal of the SDK is `403 command_refused` with the SDK's
 code as `reason`. `ctx.github_cli` is unchanged. Not built: a repository limit (as for
 `ctx.github_cli`), a per-grant concurrency cap, stopping a `gh` that already started when
 the App is turned off, and a bound on `gh`'s output before the cut (`run_gh` holds it whole).
@@ -18989,7 +18991,7 @@ preview off, or the owner's approval, read and settled, keeps none of its scopes
 (`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
 or record that cannot be read, an update in flight in any process (its marker or its
 open tree swap) and a re-registration that can still roll back stop none. A rollback stops
-none, and a narrowing that keeps a scope stops only a background turn that lost what it
+none, and a narrowing that keeps a scope stops only a `POST /v1/responses` turn that lost what it
 needs (`crew_api_response_background.stop_withdrawn`: `responses:write`, `bots:chat` or
 its Bot, and for a local grant also the work folder it runs in), which ends `incomplete` with `grant_unverified`; a local
 grant is otherwise judged as before (`works_now`). The sweep stops the turns live when it starts, before it

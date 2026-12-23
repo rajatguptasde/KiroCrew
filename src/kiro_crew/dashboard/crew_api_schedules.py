@@ -53,7 +53,7 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, app_credential_refusal_now
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, WORKSPACE_FIELD, Caller
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -555,9 +555,11 @@ async def _count_and_add(
     op = CREATE_OPERATION
     crons = _crons(request)
     if who.grant_id is not None:
-        # Token auth judged the credential before the wait for the lock: a grant revoked
-        # meanwhile is refused here as the app's next request is.
-        refused = await app_credential_refusal_now(request)
+        # The credential and its Bot were judged before the wait for the lock: what the
+        # owner took away meanwhile is refused here as the app's next request is.
+        refused = await route_refusal_now(request, ("POST", PATH))
+        if refused is None:
+            refused = await _model_refusal(request, who, model)
         if refused is not None:
             return refused
     try:

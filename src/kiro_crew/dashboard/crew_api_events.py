@@ -300,8 +300,10 @@ async def _app_refusal(request: web.Request, conversation_id: str | None) -> web
     conversation stream is the class ``conversations:read`` names, and the grant's
     own instance stream the classes ``chats:list``, ``bots:wake`` and
     ``conversations:read`` name: it holds only the ends of the chats that scope lists,
-    of the turns the grant woke and of its own background turns, each written only to
-    a grant that holds its scope.
+    of the turns the grant woke and of its own background turns. A chat's or a wake's
+    end is written only to a grant that holds its scope; a background turn's
+    ``response.*`` end is always written and is left out when the stream is read, for a
+    credential without ``conversations:read``.
     """
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -488,7 +490,8 @@ async def _page(
             if page is None:
                 return missing(request), False
     except Resync as resync:
-        return _resync_required(request, resync), found
+        # A stream that asks for a resync is there, on the first read too.
+        return _resync_required(request, resync), True
     except OSError as exc:
         logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
         return unavailable(request), found
@@ -525,7 +528,7 @@ async def _sse(
             request, log, key, stream.read, page, cursor, heard, stream.needs
         )
     except Resync as resync:
-        return await _judged(request, stream, _resync_required(request, resync), None)
+        return await _judged(request, stream, _resync_required(request, resync), True)
     except OSError as exc:
         logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
         return await _judged(request, stream, unavailable(request), None)

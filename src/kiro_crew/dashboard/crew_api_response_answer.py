@@ -40,6 +40,7 @@ from kiro_crew.llm_helpers import crew_api_usage
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.crew_api_responses import ParsedRequest, _TurnStream
+    from kiro_crew.dashboard.crew_api_turn_withdrawal import TurnHold
 
 # The route's own logger: a turn's warnings read as the route's, wherever they are made.
 logger = logging.getLogger("kiro_crew.dashboard.crew_api_responses")
@@ -426,6 +427,7 @@ async def _stream(
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
     result: _ResultRun | None = None,
+    hold: "TurnHold | None" = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -433,6 +435,9 @@ async def _stream(
     before the turn ends, so a turn that cannot be answered is an ``error`` event.
     A turn that wants its answer as data streams its tool calls and approvals and none
     of its reply text: its result is one text delta, sent once the turn has ended.
+    A grant's turn passes its *hold*, asked before each write: a caller the owner took the
+    turn from is sent one ``error`` event and nothing more, and the turn is stopped, then
+    read to its end and kept.
     """
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -446,9 +451,25 @@ async def _stream(
     #: text the reader was sent, which a stream cut short keeps.
     written: list[str] = []
 
+    refused = False
+
+    async def _send(frame: bytes, number: int | None = None) -> bool:
+        nonlocal refused
+        if refused:
+            return False
+        error = await hold.error_now() if hold is not None else None
+        if hold is None or error is None:
+            await write_sse_or_abort(request, resp, frame)
+            return True
+        refused = True
+        hold.stop(running=not (slot.task or task).done())
+        await write_sse_or_abort(request, resp, encode(events.refused(**error, number=number)))
+        return False
+
     async def _write(batch: list[dict[str, Any]]) -> None:
         for event in batch:
-            await write_sse_or_abort(request, resp, encode(event))
+            if not await _send(encode(event), event["sequence_number"]):
+                return
             if event["type"] == "response.output_text.delta":
                 written.append(event["delta"])
 
@@ -467,7 +488,7 @@ async def _stream(
         elif part is None or time.monotonic() - kept_alive[0] >= WAKE_SECS:
             # A turn whose reply text is not streamed still shows it is alive.
             kept_alive[0] = time.monotonic()
-            await write_sse_or_abort(request, resp, b": keepalive\n\n")
+            await _send(b": keepalive\n\n")
 
     def _reply_sent(ended: bool = False) -> Events:
         # The record keeps the stream of the reply alone: each row's text through a
@@ -500,6 +521,8 @@ async def _stream(
             record = answering.reply("failed", error=refusal.message)
             closed_on_error = True
         else:
+            if hold is not None:
+                hold.mark(answering.kept, final)
             batch = []
             if result is not None:
                 for item in final["output"]:
@@ -532,5 +555,9 @@ async def _stream(
             # record keeps nothing of it and a later stream is made from this Response.
             # Its text is the text the reader was sent: what the redactor still held, and
             # text read but not written, stay out.
-            await keep(answering.reply("cancelled", "".join(written)), None)
+            record = answering.reply("cancelled", "".join(written))
+            if hold is not None:
+                # A reader may leave on the ``error`` event of a turn taken from it.
+                hold.mark(record)
+            await keep(record, None)
     return resp

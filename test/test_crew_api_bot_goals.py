@@ -17,6 +17,9 @@ import test_crew_api_bots as botkit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -574,3 +577,27 @@ async def test_a_bot_with_no_report_lists_none(world) -> None:
         200,
         {"object": "list", "data": [], "first_id": None, "last_id": None, "has_more": False},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, query", [("GOALS", ""), ("REPORTS", ""), ("REPORTS", "include=content")]
+)
+async def test_a_bot_taken_away_during_the_read_is_the_404_of_one_never_given(
+    world, store, clock, monkeypatch, path, query
+) -> None:
+    _three(world)
+    tokens = _grant(store, clock, [REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _read_then_taken(slug: str, member: str) -> dict[str, Any]:
+        record = read_goals(slug, member)
+        monkeypatch.setattr(store, "bots_in_range", lambda _grant_id, _now_is: [])
+        return record
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_taken)
+    route = getattr(bot_goals, f"{path}_PATH")
+    call = _goals if path == "GOALS" else _reports
+    status, body = await call(_as_app(_request(route, REVIEWER, query), store, tokens))
+    assert world.goals == [REVIEWER]
+    assert (status, body["error"]["code"]) == (404, "not_found")

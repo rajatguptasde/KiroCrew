@@ -196,6 +196,15 @@ async def _recall(request: web.Request, query: str) -> dict[str, Any]:
         return await run_in_embed_pool(tier.recall, query, cap=RECALL_CAP)
 
 
+async def _switched_off(request: web.Request) -> web.Response:
+    return await _refused(
+        request,
+        403,
+        "insufficient_scope",
+        f"this grant's {terms.SWITCH} switch is off; the owner turns it on at consent",
+    )
+
+
 async def _recall_route(request: web.Request) -> web.Response:
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -204,12 +213,7 @@ async def _recall_route(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
     elif not await _switch_on(str(credential.grant_id)):
-        return await _refused(
-            request,
-            403,
-            "insufficient_scope",
-            f"this grant's {terms.SWITCH} switch is off; the owner turns it on at consent",
-        )
+        return await _switched_off(request)
     grant = str(credential.grant_id) if credential is not None else "-"
     length = request.content_length
     if length is None:
@@ -229,6 +233,9 @@ async def _recall_route(request: web.Request) -> web.Response:
         # The exception's type only: its text or traceback could repeat the query.
         logger.warning("Crew API memory recall failed: %s", type(exc).__name__)
         return await _refused(request, 503, "instance_unavailable", "Global memory is unavailable")
+    if credential is not None and not await _switch_on(str(credential.grant_id)):
+        # Turned off while the store was searched.
+        return await _switched_off(request)
     await _audit(request, f"grant={grant} results={len(found)}")
     return web.json_response({"results": found})
 

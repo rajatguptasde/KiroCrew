@@ -22,6 +22,9 @@ import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from test_crew_api_grant_turn import _identity
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture

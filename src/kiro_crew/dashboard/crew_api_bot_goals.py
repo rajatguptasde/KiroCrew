@@ -99,8 +99,17 @@ def _view(grant_id: str | None, bot_id: str) -> dict[str, Any]:
     return member_goals.public_view(rec if grant_id is None else _masked(rec))
 
 
+def _still_given(grant_id: str | None, bot_id: str) -> None:
+    """Asked once everything is read: a Bot the owner took from the grant meanwhile is
+    answered as one it never had. File IO; raises :class:`_NoSuchBot`."""
+    if grant_id is not None and bot_id not in bot_names(KiroCrewConfig.load(), grant_id):
+        raise _NoSuchBot
+
+
 def _goals(grant_id: str | None, bot_id: str) -> dict[str, Any]:
-    return bot_goals_body(bot_id, _view(grant_id, bot_id))
+    body = bot_goals_body(bot_id, _view(grant_id, bot_id))
+    _still_given(grant_id, bot_id)
+    return body
 
 
 def _report(pointer: dict[str, Any], for_app: bool, with_content: bool) -> dict[str, Any] | None:
@@ -140,9 +149,11 @@ def _reports(
         if (row := _report(pointer, for_app, False)) is not None
     }
     page, has_more = _page(list(listed), after, limit)
-    if not with_content:
-        return [listed[slug][1] for slug in page], has_more
-    rows = [_report(listed[slug][0], for_app, True) for slug in page]
+    if with_content:
+        rows = [_report(listed[slug][0], for_app, True) for slug in page]
+    else:
+        rows = [listed[slug][1] for slug in page]
+    _still_given(grant_id, bot_id)
     return [row for row in rows if row is not None], has_more
 
 

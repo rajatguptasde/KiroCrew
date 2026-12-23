@@ -68,7 +68,7 @@ def _credential(grant_id: str, scopes: str) -> LocalCredential:
     )
 
 
-def _verify(token: str) -> LocalCredential:
+def _verify(token: str, **_expired_ok: bool) -> LocalCredential:
     """The credential of an :func:`_as_grant` token, as local authorization reads one."""
     _test, grant_id, scopes = token.split(".")
     return _credential(grant_id, scopes.replace("+", " "))
@@ -163,7 +163,9 @@ async def test_an_app_runs_a_turn_with_a_bot_of_its_grant(client) -> None:
     assert slot.key == "resp-g-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
     assert [key for key in client.state._slots if key.startswith("resp-")] == []
-    client.grants.bots_a_turn_may_run.assert_called_once_with(GRANT, ROSTER)
+    # At its admission, at its lease's first check and before its answer: one same question.
+    asked = [call.args for call in client.grants.bots_a_turn_may_run.call_args_list]
+    assert asked and all(args == (GRANT, ROSTER) for args in asked)
     # The turn's record and its conversation are the grant's, and nobody else's.
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] == GRANT

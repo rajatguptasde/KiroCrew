@@ -40,7 +40,7 @@ Request body fields (`application/json`), [CreateResponseRequest](schemas.md#cre
 | `conversation` | string | no | Omit to create a new conversation. |
 | `previous_response_id` | string | no | Either this or conversation; if both are given they must point to the same conversation, else 400. |
 | `stream` | boolean (default `false`) | no |  |
-| `background` | boolean (default `false`) | no | Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
+| `background` | boolean (default `false`) | no | Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `tools` | array of [Tool](schemas.md#tool) | no | **Not served yet.** Without it, every tool in the consented manifest is used. `web_search`, `file_search`, `code_interpreter`, `computer_use` and `image_generation` get 400 `unsupported_tool_type`. |
 | `tool_choice` | `auto`, `none` | no | **Not served yet:** `tool_choice=none`.  |

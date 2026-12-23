@@ -403,6 +403,14 @@ class Events:
             self._event("error", code="internal_error", message=message, param=None),
         ]
 
+    def refused(self, code: str, message: str, number: int | None) -> dict[str, Any]:
+        """The one event for a reader that may not be sent the rest of the turn. Nothing the
+        stream still held is sent with it. *number* is that of the event it takes the place
+        of, ``None`` when no event was about to be sent."""
+        if number is not None:
+            self._sequence = number
+        return self._event("error", code=code, message=message, param=None)
+
     def _close_calls(self) -> list[dict[str, Any]]:
         """A call whose result never came ended with the turn: its ``incomplete`` item."""
         events: list[dict[str, Any]] = []

@@ -181,7 +181,11 @@ def _cut(text: str) -> tuple[str, bool]:
     return data[:MAX_STREAM_BYTES].decode("utf-8", errors="ignore"), True
 
 
-def _answer_result(result: Any, command_id: str, request_id: str) -> web.Response:
+def _answer_result(
+    result: Any, command_id: str, request_id: str, *, shown: bool = True
+) -> web.Response:
+    """*shown* is false for an App that may not read what the command printed: it is
+    told the command ran and how it ended, with its output cut to nothing."""
     from kiro_crew.apps import github_cli_sdk as sdk
 
     if result.refused == sdk.INVALID_ARGUMENTS:
@@ -208,9 +212,9 @@ def _answer_result(result: Any, command_id: str, request_id: str) -> web.Respons
             "object": "crew.github.command_result",
             "command_id": command_id,
             "exit_code": None if result.error else result.returncode,
-            "stdout": stdout,
-            "stderr": stderr,
-            "truncated": cut_out or cut_err,
+            "stdout": stdout if shown else "",
+            "stderr": stderr if shown else "",
+            "truncated": cut_out or cut_err or not shown,
             "error": result.error or None,
         }
     )
@@ -221,7 +225,11 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME
     from kiro_crew.apps.github_cli_commands import COMMANDS
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
-    from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes, recheck_app_credential
+    from kiro_crew.dashboard.crew_api_auth import (
+        app_owner_only_routes,
+        recheck_app_credential,
+        route_refusal_now,
+    )
     from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, require_scope
     from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
 
@@ -258,7 +266,9 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
         return _not_installed(request, request_id)
     runner = GithubCliSDK(fresh.app, audit_source="crew_api")
     result = await asyncio.to_thread(lambda: runner.run(command_id=command_id, **fields))
-    return _answer_result(result, command_id, request_id)
+    # The command may run for as long as its time limit, and what it did stays done.
+    shown = await route_refusal_now(request, ROUTE_KEY, expired_ok=True) is None
+    return _answer_result(result, command_id, request_id, shown=shown)
 
 
 async def api_github_command(request: web.Request) -> web.Response:

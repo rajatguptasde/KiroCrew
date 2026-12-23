@@ -220,3 +220,28 @@ async def test_a_paused_grant_preserves_the_last_completed_run(
         response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
         assert response.status == 200, kept
         assert kept["error"]["message"] == runs.GRANT_PAUSED_SKIP
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "taken, status, code",
+    [
+        ("scopes", 403, "insufficient_scope"),
+        ("entitlements", 403, "entitlement_required"),
+        ("bots", 404, "model_not_found"),
+    ],
+)
+async def test_a_create_that_waited_for_the_lock_is_judged_by_what_its_grant_holds_then(
+    client, monkeypatch, taken, status, code  # noqa: F811
+) -> None:
+    lock = _CountedLock()
+    monkeypatch.setattr(runs.runs_of(client.state), "create_lock", lock)
+    await lock.acquire()
+    create = asyncio.ensure_future(_create(client))
+    await async_wait_until(lambda: lock.asked == 2)
+    row = client.grants.rows[GRANT]
+    row[taken] = [held for held in row[taken] if held == "bots:chat"]
+    lock.release()
+    response, body = await asyncio.wait_for(create, timeout=default_timeout())
+    _error(response, body, status, code)
+    assert client.state.crons.list_jobs(include_disabled=True) == []

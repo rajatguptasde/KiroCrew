@@ -814,7 +814,7 @@ Rule: support what can be done; refuse with 400 what would change what runs or w
 | `conversation` | string | no | Omit to create a new conversation. |
 | `previous_response_id` | string | no | Either this or conversation; if both are given they must point to the same conversation, else 400. |
 | `stream` | boolean (default `false`) | no |  |
-| `background` | boolean (default `false`) | no | Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
+| `background` | boolean (default `false`) | no | Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `tools` | array of [Tool](schemas.md#tool) | no | Without it, every tool in the consented manifest is used. `web_search`, `file_search`, `code_interpreter`, `computer_use` and `image_generation` get 400 `unsupported_tool_type`. |
 | `tool_choice` | `auto`, `none` | no |  |
@@ -1134,7 +1134,7 @@ Type: `active`, `throttled`, `paused`, `revoked`.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; output is empty when it may no longer be read.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
 

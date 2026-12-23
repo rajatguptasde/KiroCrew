@@ -21,6 +21,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -866,3 +869,23 @@ async def test_the_spec_says_what_is_served_and_what_is_not(memory) -> None:
         cm.QUERY_MAX,
         cm.LIMIT_MAX,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_switch_turned_off_during_the_recall_answers_none_of_it(
+    store, clock, memory, app_store, monkeypatch
+) -> None:
+    _fact(memory, "user.editor", "The user prefers vim")
+    tokens = _grant(store, clock)
+    recall = cm._recall
+
+    async def _recall_then_off(request: Any, query: str) -> Any:
+        found = await recall(request, query)
+        monkeypatch.setattr(store, "memory_global", lambda _grant_id: False)
+        return found
+
+    monkeypatch.setattr(cm, "_recall", _recall_then_off)
+    status, body = await _recall(_as_app(_request({"query": "vim"}), store, tokens))
+    assert memory.opened  # it was searched
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    assert "vim" not in json.dumps(body)

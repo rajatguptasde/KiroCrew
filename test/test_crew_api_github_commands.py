@@ -533,3 +533,29 @@ async def test_a_body_past_the_cap_is_too_large_before_it_is_read(store, world) 
     request = _as_app(_request(USER, {}, token, length=gh_route.BODY_MAX + 1), store, token)
     status, body = await _call(request)
     assert (status, body["error"]["code"], world.calls) == (413, "payload_too_large", [])
+
+
+@pytest.mark.parametrize("change", ["owner-pause", "revoke", "scope-withdrawn"])
+async def test_a_change_while_the_command_runs_leaves_its_output_out(
+    store, world, monkeypatch, change
+) -> None:
+    """The command ran, and the App is told so: a refusal would have it run it again."""
+    world.manifests[APP_A]["crewApi"] = ["responses:write", "github:run"]
+    token = _installed_token(store, APP_A)
+    request = _as_app(_request(USER, {"args": ["api", "user"]}, token), store, token)
+    grant_id = request[CREDENTIAL_KEY].grant_id
+
+    def _run_then_changed(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if change == "owner-pause":
+            assert store.update(grant_id, pause=True, bots=None, caller=OWNER) is not None
+        elif change == "revoke":
+            assert store.revoke_grant(grant_id, caller=OWNER)
+        else:
+            world.manifests[APP_A]["crewApi"] = ["responses:write"]
+        return subprocess.CompletedProcess([], 0, stdout="printed", stderr="warned")
+
+    monkeypatch.setattr(github_runner, "run_gh", _run_then_changed)
+    status, body = await _call(request)
+    assert (status, body["exit_code"], len(world.calls)) == (200, 0, 1), body
+    assert (body["stdout"], body["stderr"], body["truncated"]) == ("", "", True)

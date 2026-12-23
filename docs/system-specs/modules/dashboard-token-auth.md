@@ -811,6 +811,25 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      entitlement with one bearer verification, then checks installed kind and the
      admitted App identity on that same credential before running the command.
 
+     The owner can take access away while a request is open, so `owner_route`
+     judges an app's credential again by the route's own row
+     (`crew_api_auth.route_refusal_now`; any one of the row's scopes is still
+     enough). An app route it serves is judged once its body is read, before the handler
+     can change anything (`POST /v1/files`, which reads its body part by part,
+     asks for itself). A change that waits for a lock is judged again under it
+     (`POST /v1/crew/schedules`, `DELETE /v1/crew/artifacts/{artifact_id}`); one that
+     reads no body and waits for nothing is judged when it arrives. A route that only reads (`crew_api_auth.only_reads`: `GET`,
+     memory recall and knowledge search) is judged once more before its answer
+     leaves, where a token that merely ran out meanwhile refuses nothing. A change
+     that was made is answered as made, never as a refusal, so the app does not
+     repeat it; content in that answer that needs read access is left out
+     (`crew_api_turn_withdrawal`, `crew_api_response_cancel`,
+     `crew_api_github_commands`). Routes whose answer depends on a Bot, a switch
+     or a folder ask for that too after their read (`crew_api_bot_goals`,
+     `crew_api_bots`, `crew_api_memory`). `test_crew_api_open_request_scopes.py`
+     asks both of the wrapper for every row an app can call. A route served without
+     `owner_route` judges itself.
+
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.
 

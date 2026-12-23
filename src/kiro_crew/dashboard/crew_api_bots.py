@@ -153,7 +153,12 @@ def _read(
     now_is = _bot_identities(cfg)
     ids = _names(now_is, grant_id)
     page, has_more = _page(ids, after, limit)
-    return [_row(cfg, name, now_is.get(name)) for name in page], has_more
+    rows = [_row(cfg, name, now_is.get(name)) for name in page]
+    if grant_id is None:
+        return rows, has_more
+    # A Bot the owner took from the grant while its files were read is left out.
+    left = set(bot_names(KiroCrewConfig.load(), grant_id))
+    return [row for name, row in zip(page, rows) if name in left], has_more
 
 
 async def _list_bots(request: web.Request) -> web.Response:
