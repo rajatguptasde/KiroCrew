@@ -2167,6 +2167,11 @@
       "yolo_confirm_title": "YOLO açılsın mı?",
       "yolo_approves_everything": "YOLO, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar."
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Güven veya YOLO açıkken de sorar: bu turu bir arka plan görevi başlattı ve Paylaşılan Ekip önizlemesi açık.",
+      "wake_others_wrote": "Güven veya YOLO açıkken de sorar: bu sohbette bir pano kartı, uygulama, kanal mesajı veya iş akışı çalıştıktan sonra bu turu bir arka plan görevi başlattı.",
+      "card_turn": "Güven veya YOLO açıkken de sorar: bu turu bir pano kartı, uygulama veya kanal mesajı başlattı."
+    },
     "approvalSubagent": {
       "asked_by": "Soran alt ajan: {{name}}",
       "task_line": "Görev: {{task}}"
