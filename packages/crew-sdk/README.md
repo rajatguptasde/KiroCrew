@@ -76,6 +76,10 @@ ends before `response.completed`, `response.failed` or `response.incomplete` rai
 `StreamClosedError` with the last response id and sequence number seen; resume with
 that `response_id` and `starting_after`.
 
+To send that chat a message, the machine owner uses `createChatMessage` (`create_chat_message`
+in Python and Rust) with `{ text }`, then follows the turn its `response_id` names. Give each
+message its own `Idempotency-Key`, so that a retry does not send it twice.
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
