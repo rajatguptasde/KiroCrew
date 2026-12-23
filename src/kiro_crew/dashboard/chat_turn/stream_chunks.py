@@ -140,11 +140,16 @@ async def _on_text_chunk(
         # (``alternation_echo``) is held off the wire and the window until it
         # either is that text, and is dropped, or stops matching it.
         _echo_held = turn._echo_held
-        _echo_text = "".join(e.text or "" for e, _ in _echo_held) + (event.text or "")
+        _echo_text = "".join(e.text or "" for e, _, _ in _echo_held) + (event.text or "")
+        # The first chunk after a steer keeps the owed break while it is held, so the
+        # placeholder is matched on the backend's own text.
+        _break_owed = turn._steer_break_owed and not released
+        if _break_owed:
+            turn._steer_break_owed = False
+        _echo_held.append((event, released, _break_owed))
         if could_be_echo(_echo_text):
-            _echo_held.append((event, released))
             return None
-        _echo_replay = [*_echo_held, (event, released)]
+        _echo_replay = list(_echo_held)
         _echo_held.clear()
         _echo_end = echo_prefix_len(_echo_text)
         if _echo_end:
@@ -161,9 +166,10 @@ async def _on_text_chunk(
                     turn, _event_with_text(event, text=_echo_rest), released=released
                 )
             return None
-        for _echo_ev, _echo_rel in _echo_replay:
-            await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+        await _replay_echo_hold(turn, _echo_replay)
         return None
+    if turn._steer_break_owed and not released and not event.control_notice:
+        event = _with_steer_break(turn, event)
     # The streamed delta is NOT written to the ledger. Redacting each
     # delta on its own cannot see a credential split across two of
     # them, and token-by-token streaming makes that split the common
@@ -295,6 +301,37 @@ async def _drop_echo(turn: _ChatTurn) -> None:
     logger.info("dropped the backend's alternation placeholder echoed on %s", turn.slot.key)
 
 
+def _with_steer_break(turn: _ChatTurn, event):
+    """*event* with the paragraph break a consumed steer owes, when one is missing.
+
+    The steer's own cut ran when it was sent, and the old answer went on after it. The
+    break is put into the chunk itself, so the saved row, the raw copy and the wire all
+    carry it. Newlines count towards it and leave it owed; any other character, an
+    indent's space too, comes after it.
+    """
+    _before = turn.assistant_text
+    _text = (event.text or "").lstrip("\n")
+    if _before.strip() and not _text:
+        return event
+    turn._steer_break_owed = False
+    if not _before.strip() or _before.endswith("\n\n"):
+        return event
+    return _event_with_text(event, text=("\n" if _before.endswith("\n") else "\n\n") + _text)
+
+
+async def _replay_echo_hold(turn: _ChatTurn, held: list) -> None:
+    """Stream held chunks in order, each with the steer break it owed on arrival.
+
+    A break owed now is for a steer taken in after all of them, so it waits.
+    """
+    _owed_after = turn._steer_break_owed
+    turn._steer_break_owed = False
+    for _echo_ev, _echo_rel, _break_owed in held:
+        turn._steer_break_owed = turn._steer_break_owed or _break_owed
+        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+    turn._steer_break_owed = turn._steer_break_owed or _owed_after
+
+
 async def _settle_echo_hold(turn: _ChatTurn) -> None:
     """End the placeholder hold at a segment's end (a tool call, the turn's end).
 
@@ -306,11 +343,10 @@ async def _settle_echo_hold(turn: _ChatTurn) -> None:
         return None
     _echo_replay = list(_echo_held)
     _echo_held.clear()
-    if is_echo("".join(e.text or "" for e, _ in _echo_replay)):
+    if is_echo("".join(e.text or "" for e, _, _ in _echo_replay)):
         await _drop_echo(turn)
         return None
-    for _echo_ev, _echo_rel in _echo_replay:
-        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+    await _replay_echo_hold(turn, _echo_replay)
     return None
 
 

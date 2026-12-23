@@ -4884,6 +4884,19 @@ chunk-entry leak: without it, `_flush_segment`'s trailing-run walk stops at the
 mid-run steer user message and the pre-steer `chunk` entries stay in
 `slot.messages` for the life of the process.
 
+**Backend — paragraph break where the turn takes the steer in.** The model can
+go on with the old answer after the cut, so that text and the answer to the steer
+share the post-steer segment. When the backend's echo settles a pending steer,
+`_on_steer_consumed` sets `turn._steer_break_owed`, and the next text chunk to
+arrive opens with a blank line if the open segment already holds text
+(`_on_text_chunk`). Text held before the echo and replayed after it belongs to the
+old answer: it takes no break and leaves it owed. The alternation placeholder is
+matched on the backend's own text, before the break is added. Newlines the model
+already wrote there count towards the blank line; an indent, even in a chunk of its
+own, comes after it. The break is part of the chunk, so the live
+stream and the saved row agree. It is not a second cut: the echo can arrive before
+the steer's row is written.
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it

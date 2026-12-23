@@ -226,7 +226,7 @@ class _ChatTurn:
     _first_turn_history_assembled: "bool"
     _had_empty_response_verdict: "bool"
     _held_after_terminal: "list[Any]"
-    _echo_held: "list[tuple[Any, bool]]"
+    _echo_held: "list[tuple[Any, bool, bool]]"
     _held_runs: "list[tuple[dict[str, Any], str, int | None, int]]"
     # Harness notice rows ``(content, meta)`` held while a text segment is open,
     # appended by ``_finish_harness_notices``. Set in __init__ so every exit can read it.
@@ -301,6 +301,9 @@ class _ChatTurn:
     _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # The turn took a steer in and no text followed yet: ``_on_text_chunk`` opens the
+    # next text on a paragraph of its own when the segment already holds some.
+    _steer_break_owed: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
@@ -608,8 +611,9 @@ class _ChatTurn:
         self._first_event = _FirstVisibleClock(None)
         self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
-        # alternation placeholder, with each one's ``released`` flag: dropped or
-        # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.
+        # alternation placeholder, with each one's ``released`` flag and whether it
+        # owes the steer's paragraph break: dropped or replayed by
+        # ``stream_chunks._settle_echo_hold`` at the segment's end.
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
